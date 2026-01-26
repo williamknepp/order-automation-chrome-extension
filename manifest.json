@@ -1,0 +1,22 @@
+{
+  "manifest_version": 3,
+  "name": "McLeod PDF Processor",
+  "version": "1.0",
+  "description": "Upload a PDF, process it, and see the results.",
+  "action": {
+    "default_icon": "icon.png"
+  },
+  "permissions": [
+    "activeTab",
+    "windows",
+    "scripting",
+    "storage"
+  ],
+  "host_permissions": [
+    "http://127.0.0.1:8000/",
+    "<all_urls>"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  }
+}
