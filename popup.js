@@ -218,7 +218,7 @@ function triggerFieldFilling(loadStops) {
                         `Full Address for stop ${stop.load}-${stop.store_number}:`,
                         fullAddress,
                       );
-                      return { stop, fullAddress, success: true };
+                      return { stop, fullAddress, matchedLocation, success: true };
                     } else {
                       console.warn(
                         `No matching location found in response for textSearch: ${textSearch}`,
@@ -247,7 +247,7 @@ function triggerFieldFilling(loadStops) {
 
               if (allSuccessful) {
                 statusMessage.textContent = "All location data fetches successful! Proceeding to automation.";
-                const clicksNeeded = loadStops.length - 2;
+                const clicksNeeded = loadStops.length > 1 ? loadStops.length - 1 : 0;
                 const fullAddresses = results.filter(r => r.success).map(r => r.fullAddress);
 
                 const proceedToFillFields = () => {
@@ -260,10 +260,68 @@ function triggerFieldFilling(loadStops) {
                         console.error("Error sending message to fill_location_fields:", chrome.runtime.lastError.message);
                         statusMessage.textContent = `Error filling location fields: ${chrome.runtime.lastError.message}`;
                       } else if (response && response.status === "success") {
-                        statusMessage.textContent = `Successfully filled all ${fullAddresses.length} location fields.`;
-                        console.log("Location fields filling successful.");
+                        statusMessage.textContent = `Successfully filled all ${fullAddresses.length} location fields. Now filling schedule fields.`;
+                        console.log("Location fields filling successful. Now filling schedule fields.");
+
+                        // Prepare data for detail fields
+                        const detailFieldsData = results.filter(r => r.success).map(r => {
+                          const matchedLocation = r.matchedLocation; 
+                          return {
+                            locationCode: matchedLocation.id,
+                            locationName: matchedLocation.name,
+                            address1: matchedLocation.address1,
+                            address2: matchedLocation.address2 || "", 
+                            cityStateZip: `${matchedLocation.city_name}, ${matchedLocation.state} ${matchedLocation.zip_code}`
+                          };
+                        });
+
+                        // Send message to fill schedule fields
+                        chrome.tabs.sendMessage(
+                          targetTabId,
+                          { 
+                            action: "fill_schedule_fields", 
+                            arriveEarly: "01/23/2026 0700", 
+                            arriveLate: "01/23/2026 1400",
+                            stopCount: loadStops.length // Pass the total number of stops
+                          },
+                          (scheduleResponse) => {
+                            if (chrome.runtime.lastError) {
+                              console.error("Error sending message to fill_schedule_fields:", chrome.runtime.lastError.message);
+                              statusMessage.textContent = `Error filling schedule fields: ${chrome.runtime.lastError.message}`;
+                            } else if (scheduleResponse && scheduleResponse.status === "success") {
+                              statusMessage.textContent = `Successfully filled all schedule fields. Now filling detail fields.`;
+                              console.log("Schedule fields filling successful. Now filling detail fields.");
+
+                              // Send message to fill detail fields
+                              chrome.tabs.sendMessage(
+                                targetTabId,
+                                { 
+                                  action: "fill_detail_fields", 
+                                  detailFieldsData: detailFieldsData 
+                                },
+                                (detailResponse) => {
+                                  if (chrome.runtime.lastError) {
+                                    console.error("Error sending message to fill_detail_fields:", chrome.runtime.lastError.message);
+                                    statusMessage.textContent = `Error filling detail fields: ${chrome.runtime.lastError.message}`;
+                                  } else if (detailResponse && detailResponse.status === "success") {
+                                    statusMessage.textContent = `Successfully filled all detail fields. Automation complete!`;
+                                    console.log("Detail fields filling successful. Automation complete!");
+                                  } else {
+                                    statusMessage.textContent = "Filling of detail fields failed. Automation halted.";
+                                    console.error("Detail fields filling failed:", detailResponse);
+                                  }
+                                }
+                              );
+
+                            } else {
+                              statusMessage.textContent = "Filling of schedule fields failed. Automation halted.";
+                              console.error("Schedule fields filling failed:", scheduleResponse);
+                            }
+                          }
+                        );
+
                       } else {
-                        statusMessage.textContent = "Filling of location fields failed.";
+                        statusMessage.textContent = "Filling of location fields failed. Halting automation.";
                         console.error("Location fields filling failed:", response);
                       }
                     }
