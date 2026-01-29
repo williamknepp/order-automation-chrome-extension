@@ -249,6 +249,7 @@ function triggerFieldFilling(loadStops) {
                 statusMessage.textContent = "All location data fetches successful! Proceeding to automation.";
                 const clicksNeeded = loadStops.length > 1 ? loadStops.length - 1 : 0;
                 const fullAddresses = results.filter(r => r.success).map(r => r.fullAddress);
+                const expectedLocationFields = fullAddresses.length + 1; // +1 for the master/skipped field
 
                 const proceedToFillFields = () => {
                   console.log(`Sending message to content.js to fill location fields with:`, fullAddresses);
@@ -332,7 +333,7 @@ function triggerFieldFilling(loadStops) {
                   console.log(`Sending message to content.js to click "Add Another Stop" button ${clicksNeeded} times.`);
                   chrome.tabs.sendMessage(
                     targetTabId,
-                    { action: "click_add_stop_button", clicks: clicksNeeded },
+                    { action: "click_add_stop_button", clicks: clicksNeeded, expectedCount: expectedLocationFields },
                     (response) => {
                       if (chrome.runtime.lastError) {
                         console.error("Error sending message to click_add_stop_button:", chrome.runtime.lastError.message);

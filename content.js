@@ -1,4 +1,39 @@
 // content.js
+
+/**
+ * Sets the value of a React-controlled input element and dispatches the necessary events.
+ * This method is more reliable for frameworks like React that might otherwise ignore direct .value assignments.
+ * @param {HTMLElement} input The input-like element.
+ * @param {string} value The value to set.
+ */
+function setReactInputValue(input, value) {
+  // Check if input is a valid element that can have a value
+  if (!input || typeof input.value === "undefined") {
+    console.warn(
+      "setReactInputValue: provided element is not a valid input-like element.",
+      input,
+    );
+    return;
+  }
+
+  // Get the descriptor from the element's specific prototype
+  const prototype = Object.getPrototypeOf(input);
+  const descriptor = Object.getOwnPropertyDescriptor(prototype, "value");
+
+  if (descriptor && descriptor.set) {
+    descriptor.set.call(input, value);
+  } else {
+    // Fallback for elements without a value setter on their prototype
+    input.value = value;
+  }
+
+  const inputEvent = new Event("input", { bubbles: true });
+  input.dispatchEvent(inputEvent);
+
+  const changeEvent = new Event("change", { bubbles: true });
+  input.dispatchEvent(changeEvent);
+}
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.action === "fill_fields") {
     console.log("Content script: Received 'fill_fields' message.");
@@ -26,15 +61,50 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     );
     const button = document.getElementById("buttonAddAnotherStop");
     if (button) {
-      let clickedCount = 0;
-      for (let i = 0; i < message.clicks; i++) {
-        button.click();
-        clickedCount++;
-        console.log(
-          `Content script: Clicked "Add Another Stop" button ${clickedCount} time(s).`,
-        );
-      }
-      sendResponse({ status: "success", clickedCount: clickedCount });
+      (async () => {
+        for (let i = 0; i < message.clicks; i++) {
+          button.click();
+          console.log(
+            `Content script: Clicked "Add Another Stop" button ${
+              i + 1
+            } time(s).`,
+          );
+          // Wait a bit for the UI to react to the click before the next one
+          await new Promise((resolve) => setTimeout(resolve, 250));
+        }
+
+        // Now, poll for the DOM to update with the new fields
+        const expectedCount = message.expectedCount;
+        const maxAttempts = 40; // Poll for 10 seconds
+        let attempts = 0;
+
+        const pollForElements = setInterval(() => {
+          const elements = document.querySelectorAll(
+            '[id="textboxLocationId"]',
+          );
+          if (elements.length >= expectedCount) {
+            clearInterval(pollForElements);
+            console.log(
+              `Content script: Found ${elements.length} location fields. Expected at least ${expectedCount}. Proceeding.`,
+            );
+            sendResponse({ status: "success", clickedCount: message.clicks });
+          } else {
+            attempts++;
+            if (attempts >= maxAttempts) {
+              clearInterval(pollForElements);
+              console.error(
+                `Content script: Timed out waiting for location fields. Found ${elements.length}, expected ${expectedCount}.`,
+              );
+              sendResponse({
+                status: "failure",
+                error: `Timed out waiting for fields. Found ${elements.length}, expected ${expectedCount}.`,
+              });
+            }
+          }
+        }, 250);
+      })();
+
+      return true; // Indicates an asynchronous response.
     } else {
       console.error("Content script: 'buttonAddAnotherStop' not found.");
       sendResponse({ status: "failure", error: "Button not found" });
@@ -60,17 +130,29 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     }
 
     message.fullAddresses.forEach((address, index) => {
-      const inputField = locationInputFields[index + 1]; // +1 to skip the first field
-      if (inputField) {
-        inputField.value = address;
-        inputField.dispatchEvent(new Event("input", { bubbles: true }));
-        inputField.dispatchEvent(new Event("change", { bubbles: true }));
-        console.log(
-          `Content script: Filled location input field ${index + 1} with ${address}`,
-        );
+      const parentElement = locationInputFields[index + 1]; // This is the div with the ID
+      if (parentElement) {
+        const inputField = parentElement.querySelector('input.txt-inputBase'); // Target the actual input
+        if (inputField) {
+          setReactInputValue(inputField, address);
+          console.log(
+            `Content script: Filled location input field ${
+              index + 1
+            } with ${address}`,
+          );
+        } else {
+          console.warn(
+            `Content script: Input field not found within parent for address at index ${
+              index + 1
+            }. Parent:`, parentElement
+          );
+          success = false;
+        }
       } else {
         console.warn(
-          `Content script: Not enough location input fields found for address at index ${index + 1}.`,
+          `Content script: Parent element not found for address at index ${
+            index + 1
+          }.`,
         );
         success = false;
       }
@@ -93,17 +175,29 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     } else {
       // Start from index 1 in DOM elements, corresponding to index 0 in data
       for (let i = 0; i < stopCount; i++) {
-        const inputField = earlyInputFields[i + 1];
-        if (inputField) {
-          inputField.value = arriveEarly;
-          inputField.dispatchEvent(new Event("input", { bubbles: true }));
-          inputField.dispatchEvent(new Event("change", { bubbles: true }));
-          console.log(
-            `Content script: Filled textboxSchedArriveEarly field ${i + 1} with ${arriveEarly}`,
-          );
+        const parentElement = earlyInputFields[i + 1];
+        if (parentElement) {
+          const inputField = parentElement.querySelector('input.txt-inputBase'); // Target the actual input
+          if (inputField) {
+            setReactInputValue(inputField, arriveEarly);
+            console.log(
+              `Content script: Filled textboxSchedArriveEarly field ${
+                i + 1
+              } with ${arriveEarly}`,
+            );
+          } else {
+            console.warn(
+              `Content script: Input field not found within parent for textboxSchedArriveEarly field ${
+                i + 1
+              }. Parent:`, parentElement
+            );
+            success = false;
+          }
         } else {
           console.warn(
-            `Content script: textboxSchedArriveEarly field ${i + 1} not found.`,
+            `Content script: Parent element not found for textboxSchedArriveEarly field ${
+              i + 1
+            }.`,
           );
           success = false;
         }
@@ -122,17 +216,29 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     } else {
       // Start from index 1 in DOM elements, corresponding to index 0 in data
       for (let i = 0; i < stopCount; i++) {
-        const inputField = lateInputFields[i + 1];
-        if (inputField) {
-          inputField.value = arriveLate;
-          inputField.dispatchEvent(new Event("input", { bubbles: true }));
-          inputField.dispatchEvent(new Event("change", { bubbles: true }));
-          console.log(
-            `Content script: Filled textboxSchedArriveLate field ${i + 1} with ${arriveLate}`,
-          );
+        const parentElement = lateInputFields[i + 1];
+        if (parentElement) {
+          const inputField = parentElement.querySelector('input.txt-inputBase'); // Target the actual input
+          if (inputField) {
+            setReactInputValue(inputField, arriveLate);
+            console.log(
+              `Content script: Filled textboxSchedArriveLate field ${
+                i + 1
+              } with ${arriveLate}`,
+            );
+          } else {
+            console.warn(
+              `Content script: Input field not found within parent for textboxSchedArriveLate field ${
+                i + 1
+              }. Parent:`, parentElement
+            );
+            success = false;
+          }
         } else {
           console.warn(
-            `Content script: textboxSchedArriveLate field ${i + 1} not found.`,
+            `Content script: Parent element not found for textboxSchedArriveLate field ${
+              i + 1
+            }.`,
           );
           success = false;
         }
@@ -158,78 +264,118 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
     detailFieldsData.forEach((data, index) => {
       // Location Code
-      const locCodeInput = locationCodeInputs[index + 1]; // +1 to skip the first field
-      if (locCodeInput) {
-        locCodeInput.value = data.locationCode;
-        locCodeInput.dispatchEvent(new Event("input", { bubbles: true }));
-        locCodeInput.dispatchEvent(new Event("change", { bubbles: true }));
-        console.log(
-          `Content script: Filled textboxLocationCode ${index + 1} with ${data.locationCode}`,
-        );
+      const locCodeParent = locationCodeInputs[index + 1]; // +1 to skip the first field
+      if (locCodeParent) {
+        const locCodeInput = locCodeParent.querySelector('input.txt-inputBase');
+        if (locCodeInput) {
+          setReactInputValue(locCodeInput, data.locationCode);
+          console.log(
+            `Content script: Filled textboxLocationCode ${index + 1} with ${
+              data.locationCode
+            }`,
+          );
+        } else {
+          console.warn(
+            `Content script: Input field not found within parent for textboxLocationCode ${index + 1}. Parent:`, locCodeParent
+          );
+          success = false;
+        }
       } else {
         console.warn(
-          `Content script: textboxLocationCode ${index + 1} not found.`,
+          `Content script: Parent element not found for textboxLocationCode ${index + 1}.`,
         );
         success = false;
       }
 
       // Location Name
-      const locNameInput = locationNameInputs[index + 1]; // +1 to skip the first field
-      if (locNameInput) {
-        locNameInput.value = data.locationName;
-        locNameInput.dispatchEvent(new Event("input", { bubbles: true }));
-        locNameInput.dispatchEvent(new Event("change", { bubbles: true }));
-        console.log(
-          `Content script: Filled textboxLocationName ${index + 1} with ${data.locationName}`,
-        );
+      const locNameParent = locationNameInputs[index + 1]; // +1 to skip the first field
+      if (locNameParent) {
+        const locNameInput = locNameParent.querySelector('input.txt-inputBase');
+        if (locNameInput) {
+          setReactInputValue(locNameInput, data.locationName);
+          console.log(
+            `Content script: Filled textboxLocationName ${index + 1} with ${
+              data.locationName
+            }`,
+          );
+        } else {
+          console.warn(
+            `Content script: Input field not found within parent for textboxLocationName ${index + 1}. Parent:`, locNameParent
+          );
+          success = false;
+        }
       } else {
         console.warn(
-          `Content script: textboxLocationName ${index + 1} not found.`,
+          `Content script: Parent element not found for textboxLocationName ${index + 1}.`,
         );
         success = false;
       }
 
       // Address1
-      const addr1Input = address1Inputs[index + 1]; // +1 to skip the first field
-      if (addr1Input) {
-        addr1Input.value = data.address1;
-        addr1Input.dispatchEvent(new Event("input", { bubbles: true }));
-        addr1Input.dispatchEvent(new Event("change", { bubbles: true }));
-        console.log(
-          `Content script: Filled textboxAddress ${index + 1} with ${data.address1}`,
-        );
+      const addr1Parent = address1Inputs[index + 1]; // +1 to skip the first field
+      if (addr1Parent) {
+        const addr1Input = addr1Parent.querySelector('input.txt-inputBase');
+        if (addr1Input) {
+          setReactInputValue(addr1Input, data.address1);
+          console.log(
+            `Content script: Filled textboxAddress ${index + 1} with ${
+              data.address1
+            }`,
+          );
+        } else {
+          console.warn(
+            `Content script: Input field not found within parent for textboxAddress ${index + 1}. Parent:`, addr1Parent
+          );
+          success = false;
+        }
       } else {
-        console.warn(`Content script: textboxAddress ${index + 1} not found.`);
+        console.warn(`Content script: Parent element not found for textboxAddress ${index + 1}.`);
         success = false;
       }
 
       // Address2 (conditional)
-      const addr2Input = address2Inputs[index + 1]; // +1 to skip the first field
-      if (addr2Input && data.address2) {
-        // Only fill if address2 exists in data and input field exists
-        addr2Input.value = data.address2;
-        addr2Input.dispatchEvent(new Event("input", { bubbles: true }));
-        addr2Input.dispatchEvent(new Event("change", { bubbles: true }));
-        console.log(
-          `Content script: Filled textboxAddress2 ${index + 1} with ${data.address2}`,
-        );
-      } else if (!addr2Input) {
+      const addr2Parent = address2Inputs[index + 1]; // +1 to skip the first field
+      if (addr2Parent && data.address2) {
+        const addr2Input = addr2Parent.querySelector('input.txt-inputBase');
+        if (addr2Input) {
+          setReactInputValue(addr2Input, data.address2);
+          console.log(
+            `Content script: Filled textboxAddress2 ${index + 1} with ${
+              data.address2
+            }`,
+          );
+        } else {
+          console.warn(
+            `Content script: Input field not found within parent for textboxAddress2 ${index + 1}. Parent:`, addr2Parent
+          );
+        }
+      } else if (!addr2Parent) {
         console.warn(
-          `Content script: textboxAddress2 ${index + 1} not found (skipped if data.address2 is empty).`,
+          `Content script: Parent element not found for textboxAddress2 ${
+            index + 1
+          } (skipped if data.address2 is empty).`,
         );
       }
 
       // City/State/Zip
-      const cityStateInput = cityStateInputs[index + 1]; // +1 to skip the first field
-      if (cityStateInput) {
-        cityStateInput.value = data.cityStateZip;
-        cityStateInput.dispatchEvent(new Event("input", { bubbles: true }));
-        cityStateInput.dispatchEvent(new Event("change", { bubbles: true }));
-        console.log(
-          `Content script: Filled citystate ${index + 1} with ${data.cityStateZip}`,
-        );
+      const cityStateParent = cityStateInputs[index + 1]; // +1 to skip the first field
+      if (cityStateParent) {
+        const cityStateInput = cityStateParent.querySelector('input.txt-inputBase');
+        if (cityStateInput) {
+          setReactInputValue(cityStateInput, data.cityStateZip);
+          console.log(
+            `Content script: Filled citystate ${index + 1} with ${
+              data.cityStateZip
+            }`,
+          );
+        } else {
+          console.warn(
+            `Content script: Input field not found within parent for citystate ${index + 1}. Parent:`, cityStateParent
+          );
+          success = false;
+        }
       } else {
-        console.warn(`Content script: citystate ${index + 1} not found.`);
+        console.warn(`Content script: Parent element not found for citystate ${index + 1}.`);
         success = false;
       }
     });
@@ -259,13 +405,11 @@ function fillInputFields(fieldDescriptions) {
         } else {
           randomData = "Random Data " + Math.floor(Math.random() * 1000);
         }
-        inputField.value = randomData;
+        setReactInputValue(inputField, randomData);
         console.log(
           `Content script: Filled '${field.field}' with data: '${randomData}'`,
         );
 
-        inputField.dispatchEvent(new Event("input", { bubbles: true }));
-        inputField.dispatchEvent(new Event("change", { bubbles: true }));
         console.log(
           `Content script: Dispatched 'input' and 'change' events for '${field.field}'.`,
         );
