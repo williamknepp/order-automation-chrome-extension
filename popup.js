@@ -2,7 +2,6 @@ console.log("popup.js loaded");
 
 const pdfUpload = document.getElementById("pdf-upload");
 const processBtn = document.getElementById("process-btn");
-const fillFieldsBtn = document.getElementById("fill-fields-btn");
 const statusMessage = document.getElementById("status-message");
 const resultsContainer = document.getElementById("results-container");
 const uploadLabel = document.querySelector(".upload-label");
@@ -10,6 +9,8 @@ const uploadLabel = document.querySelector(".upload-label");
 let file;
 let targetTabId = null;
 let targetTabUrl = null;
+let selectedCustomer = null;
+let debounceTimer;
 
 // Retrieve target tab info from storage
 chrome.storage.local.get(["targetTabId", "targetTabUrl"], function (result) {
@@ -27,23 +28,111 @@ chrome.storage.local.get(["targetTabId", "targetTabUrl"], function (result) {
   }
 });
 
-// Field descriptions for auto-filling (reusable)
-const FIELD_DESCRIPTIONS = [
-  {
-    field: "customer",
-    required: true,
-    parent_id: "textboxCustomerId",
-    textfield_div_class: "txt-textboxBase",
-    input_class: "txt-inputBase",
-  },
-  {
-    field: "mode",
-    required: true,
-    parent_id: "textboxOrderMode",
-    textfield_div_class: "txt-textboxBase",
-    input_class: "txt-inputBase",
-  },
-];
+// Add a global click listener to hide the dropdown
+document.addEventListener('click', (e) => {
+    const resultsDropdown = document.getElementById('customer-results-dropdown');
+    const searchInput = document.getElementById('customer-search');
+    if (resultsDropdown && !resultsDropdown.contains(e.target) && e.target !== searchInput) {
+        resultsDropdown.style.display = 'none';
+    }
+});
+
+function handleCustomerSearch(e) {
+    clearTimeout(debounceTimer);
+    const searchTerm = e.target.value;
+    const resultsDropdown = document.getElementById('customer-results-dropdown');
+
+    if (searchTerm.length < 2) {
+        resultsDropdown.innerHTML = '';
+        resultsDropdown.style.display = 'none';
+        return;
+    }
+    debounceTimer = setTimeout(() => {
+        searchCustomers(searchTerm);
+    }, 300);
+}
+
+async function searchCustomers(searchTerm) {
+    if (!targetTabId) {
+        console.error("No target tab ID for customer search");
+        return;
+    }
+
+    chrome.tabs.sendMessage(targetTabId, { action: "get_session_data" }, async (response) => {
+        if (chrome.runtime.lastError || !response || !response.authToken || !response.instanceIdentifier) {
+            console.error("Could not get session data for customer search:", chrome.runtime.lastError?.message);
+            return;
+        }
+        
+        const { authToken, instanceIdentifier } = response;
+
+        try {
+            const fetchResponse = await fetch("https://tms-reif.mcleodhosted.com:5695/mcleod-api-lme/lme/ar/customer", {
+                method: "PATCH",
+                headers: {
+                    "accept": "application/json",
+                    "authorization": `Bearer ${authToken}`,
+                    "content-type": "application/json",
+                    "x-client-id": instanceIdentifier,
+                },
+                body: JSON.stringify({
+                    lm_search: searchTerm,
+                    _field_list: {
+                        layoutName: "lme/ar/CustomerLookup",
+                        extraFields: "lme/dispatch/order-customer"
+                    }
+                }),
+                credentials: "include"
+            });
+
+            if (!fetchResponse.ok) {
+                throw new Error(`API error! status: ${fetchResponse.status}`);
+            }
+
+            const data = await fetchResponse.json();
+            renderCustomerResults(data.data);
+        } catch (error) {
+            console.error("Error searching customers:", error);
+            const resultsDropdown = document.getElementById('customer-results-dropdown');
+            resultsDropdown.innerHTML = '<div class="result-item">Error fetching results.</div>';
+            resultsDropdown.style.display = 'block';
+        }
+    });
+}
+
+function renderCustomerResults(customers) {
+    const resultsDropdown = document.getElementById('customer-results-dropdown');
+    resultsDropdown.innerHTML = '';
+
+    if (!customers || customers.length === 0) {
+        resultsDropdown.innerHTML = '<div class="result-item">No customers found.</div>';
+        resultsDropdown.style.display = 'block';
+        return;
+    }
+
+    customers.forEach(customer => {
+        const item = document.createElement('div');
+        item.classList.add('result-item');
+        item.innerHTML = `
+            <div class="customer-name">${customer.name}</div>
+            <div class="customer-details">${customer.address1 || ''}, ${customer.city || ''}</div>
+        `;
+        item.addEventListener('click', () => {
+            selectedCustomer = customer;
+            document.getElementById('customer-search').value = customer.name;
+            resultsDropdown.innerHTML = '';
+            resultsDropdown.style.display = 'none';
+            console.log("Selected customer:", selectedCustomer);
+
+            document.querySelectorAll('.fill-data-btn').forEach(btn => {
+                btn.disabled = false;
+            });
+        });
+        resultsDropdown.appendChild(item);
+    });
+
+    resultsDropdown.style.display = 'block';
+}
 
 pdfUpload.addEventListener("change", (e) => {
   file = e.target.files[0];
@@ -62,6 +151,7 @@ processBtn.addEventListener("click", async () => {
 
   statusMessage.textContent = "Uploading...";
   resultsContainer.innerHTML = "";
+  selectedCustomer = null;
 
   const formData = new FormData();
   formData.append("file", file);
@@ -88,288 +178,115 @@ processBtn.addEventListener("click", async () => {
   }
 });
 
-// Event listener for the new "Fill Fields" button (REMOVED)
-// fillFieldsBtn.addEventListener('click', () => {
-//     if (targetTabId && targetTabUrl) {
-//         triggerFieldFilling(FIELD_DESCRIPTIONS);
-//     } else {
-//         statusMessage.textContent = "Error: Target tab info not available. Reload extension and try again.";
-//         console.error("Target tab ID or URL is null. Cannot trigger field filling.");
-//     }
-// });
+async function triggerFieldFilling(loadStops) {
+  console.log("triggerFieldFilling called for", loadStops.length, "delivery stops.");
+  const expectedTargetUrl = "https://tms-reif.mcleodhosted.com:5695/lme/dispatch/Orders?mode=add";
 
-function triggerFieldFilling(loadStops) {
-  console.log(
-    "triggerFieldFilling function called with targetTabUrl:",
-    targetTabUrl,
-  );
-  const expectedTargetUrl =
-    "https://tms-reif.mcleodhosted.com:5695/lme/dispatch/Orders?mode=add";
-
-  if (!targetTabId || !targetTabUrl) {
-    statusMessage.textContent =
-      "Error: Target tab info not available. Reload extension and try again.";
-    console.error(
-      "Target tab ID or URL is null. Cannot trigger field filling.",
-    );
+  if (!targetTabId || !targetTabUrl || !targetTabUrl.startsWith(expectedTargetUrl)) {
+    statusMessage.textContent = `Please navigate to the correct 'Add Order' page to fill data.`;
     return;
   }
 
-  if (targetTabUrl && targetTabUrl.startsWith(expectedTargetUrl)) {
-    console.log(
-      "Target tab URL matches. Attempting to inject content script and retrieve session data.",
-    );
+  if (!selectedCustomer) {
+    statusMessage.textContent = "Error: Please select a customer before filling data.";
+    return;
+  }
 
-    chrome.scripting.executeScript(
-      {
-        target: { tabId: targetTabId },
-        files: ["content.js"],
-      },
-      () => {
-        if (chrome.runtime.lastError) {
-          console.error(
-            "Failed to inject content script:",
-            chrome.runtime.lastError.message,
-          );
-          statusMessage.textContent = `Error injecting content script: ${chrome.runtime.lastError.message}`;
-          return;
-        }
+  const pickupAddress = loadStops[0]?.pickup_address;
+  if (!pickupAddress) {
+      statusMessage.textContent = "Error: Pickup address not found in the order data.";
+      return;
+  }
+  
+  const sendMessage = (payload) => new Promise((resolve, reject) => {
+      chrome.tabs.sendMessage(targetTabId, payload, (response) => {
+          if (chrome.runtime.lastError) {
+              reject(new Error(chrome.runtime.lastError.message));
+          } else if (response && response.status === 'success') {
+              resolve(response);
+          } else {
+              reject(new Error(response?.error || `Unknown error from content script for action: ${payload.action}`));
+          }
+      });
+  });
 
-        // First, request session data from content script
-        chrome.tabs.sendMessage(
-          targetTabId,
-          { action: "get_session_data" },
-          async (response) => {
-            if (chrome.runtime.lastError) {
-              console.error(
-                "Error sending message to get session data:",
-                chrome.runtime.lastError.message,
-              );
-              statusMessage.textContent = `Error getting session data: ${chrome.runtime.lastError.message}`;
-              return;
-            }
-            if (response) {
-              const { authToken, instanceIdentifier } = response;
-              console.log("Auth Token:", authToken);
-              console.log("Instance Identifier:", instanceIdentifier);
+  try {
+    await new Promise((resolve, reject) => {
+      chrome.scripting.executeScript({ target: { tabId: targetTabId }, files: ["content.js"] }, () => {
+        chrome.runtime.lastError ? reject(new Error(chrome.runtime.lastError.message)) : resolve();
+      });
+    });
 
-              if (!authToken || !instanceIdentifier) {
-                statusMessage.textContent =
-                  "Error: Auth Token or Instance Identifier not found in session storage.";
-                console.error("Auth Token or Instance Identifier not found.");
-                return;
-              }
+    statusMessage.textContent = "Filling customer field...";
+    await sendMessage({ action: 'fill_customer_field', customerName: selectedCustomer.name });
+    
+    statusMessage.textContent = "Filling pickup information...";
+    await sendMessage({ 
+        action: 'fill_pickup_fields', 
+        pickupAddress: pickupAddress,
+        arriveEarly: "01/23/2026 0700",
+        arriveLate: "01/23/2026 1400"
+    });
 
-              const fetchPromises = loadStops.map(async (stop) => {
-                const storeNumberPart = stop.store_number;
-                const textSearch = `pr ${storeNumberPart}`;
-                statusMessage.textContent = `Fetching location for stop ${stop.load}-${stop.id}...`;
+    statusMessage.textContent = "Fetching delivery locations...";
+    const sessionData = await new Promise((resolve, reject) => {
+        chrome.tabs.sendMessage(targetTabId, { action: "get_session_data" }, (response) => {
+            if (chrome.runtime.lastError) reject(new Error(chrome.runtime.lastError.message));
+            else if (response && response.authToken) resolve(response);
+            else reject(new Error("Could not retrieve session data."));
+        });
+    });
+    const { authToken, instanceIdentifier } = sessionData;
 
-                try {
-                  const res = await fetch(
-                    "https://tms-reif.mcleodhosted.com:5695/mcleod-api-lme/dispatch/location-suggestion",
-                    {
-                      method: "PATCH",
-                      headers: {
-                        accept: "application/json",
-                        authorization: `Bearer ${authToken}`,
-                        "content-type": "application/json",
-                        "x-client-id": instanceIdentifier,
-                      },
-                      body: JSON.stringify({
-                        text_search: textSearch,
-                        filter_owner: false,
-                        lme_search: true,
-                        _field_list: {
-                          layoutName: "lme/dispatch/LocationLucene",
-                        },
-                      }),
-                      credentials: "include",
-                    },
-                  );
+    const fetchPromises = loadStops.map(async (stop) => {
+        const textSearch = `pr ${stop.store_number}`;
+        const res = await fetch("https://tms-reif.mcleodhosted.com:5695/mcleod-api-lme/dispatch/location-suggestion", {
+            method: "PATCH",
+            headers: { "accept": "application/json", "authorization": `Bearer ${authToken}`, "content-type": "application/json", "x-client-id": instanceIdentifier },
+            body: JSON.stringify({ text_search: textSearch, filter_owner: false, lme_search: true, _field_list: { layoutName: "lme/dispatch/LocationLucene" } }),
+            credentials: "include",
+        });
+        if (!res.ok) throw new Error(`HTTP error fetching location! status: ${res.status}`);
+        const data = await res.json();
+        const matchedLocation = data.data.find(e => e.id.toLowerCase() === textSearch.toLowerCase());
+        if (!matchedLocation) throw new Error(`No matching location for search: ${textSearch}`);
+        const fullAddress = `${matchedLocation.name}, ${matchedLocation.address1}, ${matchedLocation.city_name}, ${matchedLocation.state} ${matchedLocation.zip_code}`;
+        return { stop, fullAddress, matchedLocation };
+    });
 
-                  if (!res.ok) {
-                    throw new Error(`HTTP error! status: ${res.status}`);
-                  }
+    const results = await Promise.all(fetchPromises);
+    statusMessage.textContent = "All location data fetched. Automating fields...";
+    
+    const clicksNeeded = loadStops.length > 1 ? loadStops.length - 1 : 0;
+    if (clicksNeeded > 0) {
+        await sendMessage({ action: "click_add_stop_button", clicks: clicksNeeded });
+    }
 
-                  const raw = await res.text();
-                  let data;
-                  try {
-                    data = JSON.parse(raw);
-                  } catch (e) {
-                    console.error("Failed to parse JSON response:", e);
-                    data = raw;
-                  }
-                  console.log(
-                    `Location suggestion for stop ${stop.load}-${stop.store_number}:`,
-                    data,
-                  );
-                  statusMessage.textContent = `Location fetched for stop ${stop.load}-${stop.store_number}!`;
+    const fullAddresses = results.map(r => r.fullAddress);
+    await sendMessage({ action: "fill_location_fields", fullAddresses });
 
-                  if (data && Array.isArray(data.data)) {
-                    const matchedLocation = data.data.find(
-                      (entry) =>
-                        entry.id.toLowerCase() === textSearch.toLowerCase(),
-                    );
+    statusMessage.textContent = "Filling schedule fields...";
+    await sendMessage({ action: "fill_schedule_fields", arriveEarly: "01/23/2026 0700", arriveLate: "01/23/2026 1400", stopCount: loadStops.length });
 
-                    if (matchedLocation) {
-                      const fullAddress = `${matchedLocation.name}, ${matchedLocation.address1}, ${matchedLocation.city_name}, ${matchedLocation.state} ${matchedLocation.zip_code}`;
-                      console.log(
-                        `Full Address for stop ${stop.load}-${stop.store_number}:`,
-                        fullAddress,
-                      );
-                      return { stop, fullAddress, matchedLocation, success: true };
-                    } else {
-                      console.warn(
-                        `No matching location found in response for textSearch: ${textSearch}`,
-                      );
-                      return { stop, success: false, error: "No match" };
-                    }
-                  } else {
-                    console.warn(
-                      `API response for textSearch: ${textSearch} did not contain a data array.`,
-                      data,
-                    );
-                    return { stop, success: false, error: "Invalid API response" };
-                  }
-                } catch (error) {
-                  console.error(
-                    `Error fetching location for stop ${stop.load}-${stop.id}:`,
-                    error,
-                  );
-                  statusMessage.textContent = `Error fetching location for stop ${stop.load}-${stop.id}. See console for details.`;
-                  return { stop, success: false, error: error.message };
-                }
-              });
+    statusMessage.textContent = "Filling detail fields...";
+    const detailFieldsData = results.map(r => ({
+        locationCode: r.matchedLocation.id,
+        locationName: r.matchedLocation.name,
+        address1: r.matchedLocation.address1,
+        address2: r.matchedLocation.address2 || "",
+        cityStateZip: `${r.matchedLocation.city_name}, ${r.matchedLocation.state} ${r.matchedLocation.zip_code}`
+    }));
+    await sendMessage({ action: "fill_detail_fields", detailFieldsData });
 
-              const results = await Promise.all(fetchPromises);
-              const allSuccessful = results.every(result => result.success);
+    statusMessage.textContent = "Filling reference numbers...";
+    await sendMessage({ action: 'fill_reference_fields', stops: loadStops });
 
-              if (allSuccessful) {
-                statusMessage.textContent = "All location data fetches successful! Proceeding to automation.";
-                const clicksNeeded = loadStops.length > 1 ? loadStops.length - 1 : 0;
-                const fullAddresses = results.filter(r => r.success).map(r => r.fullAddress);
-                const expectedLocationFields = fullAddresses.length + 1; // +1 for the master/skipped field
+    statusMessage.textContent = "Automation complete!";
+    console.log("All fields filled successfully.");
 
-                const proceedToFillFields = () => {
-                  console.log(`Sending message to content.js to fill location fields with:`, fullAddresses);
-                  chrome.tabs.sendMessage(
-                    targetTabId,
-                    { action: "fill_location_fields", fullAddresses: fullAddresses },
-                    (response) => {
-                      if (chrome.runtime.lastError) {
-                        console.error("Error sending message to fill_location_fields:", chrome.runtime.lastError.message);
-                        statusMessage.textContent = `Error filling location fields: ${chrome.runtime.lastError.message}`;
-                      } else if (response && response.status === "success") {
-                        statusMessage.textContent = `Successfully filled all ${fullAddresses.length} location fields. Now filling schedule fields.`;
-                        console.log("Location fields filling successful. Now filling schedule fields.");
-
-                        // Prepare data for detail fields
-                        const detailFieldsData = results.filter(r => r.success).map(r => {
-                          const matchedLocation = r.matchedLocation; 
-                          return {
-                            locationCode: matchedLocation.id,
-                            locationName: matchedLocation.name,
-                            address1: matchedLocation.address1,
-                            address2: matchedLocation.address2 || "", 
-                            cityStateZip: `${matchedLocation.city_name}, ${matchedLocation.state} ${matchedLocation.zip_code}`
-                          };
-                        });
-
-                        // Send message to fill schedule fields
-                        chrome.tabs.sendMessage(
-                          targetTabId,
-                          { 
-                            action: "fill_schedule_fields", 
-                            arriveEarly: "01/23/2026 0700", 
-                            arriveLate: "01/23/2026 1400",
-                            stopCount: loadStops.length // Pass the total number of stops
-                          },
-                          (scheduleResponse) => {
-                            if (chrome.runtime.lastError) {
-                              console.error("Error sending message to fill_schedule_fields:", chrome.runtime.lastError.message);
-                              statusMessage.textContent = `Error filling schedule fields: ${chrome.runtime.lastError.message}`;
-                            } else if (scheduleResponse && scheduleResponse.status === "success") {
-                              statusMessage.textContent = `Successfully filled all schedule fields. Now filling detail fields.`;
-                              console.log("Schedule fields filling successful. Now filling detail fields.");
-
-                              // Send message to fill detail fields
-                              chrome.tabs.sendMessage(
-                                targetTabId,
-                                { 
-                                  action: "fill_detail_fields", 
-                                  detailFieldsData: detailFieldsData 
-                                },
-                                (detailResponse) => {
-                                  if (chrome.runtime.lastError) {
-                                    console.error("Error sending message to fill_detail_fields:", chrome.runtime.lastError.message);
-                                    statusMessage.textContent = `Error filling detail fields: ${chrome.runtime.lastError.message}`;
-                                  } else if (detailResponse && detailResponse.status === "success") {
-                                    statusMessage.textContent = `Successfully filled all detail fields. Automation complete!`;
-                                    console.log("Detail fields filling successful. Automation complete!");
-                                  } else {
-                                    statusMessage.textContent = "Filling of detail fields failed. Automation halted.";
-                                    console.error("Detail fields filling failed:", detailResponse);
-                                  }
-                                }
-                              );
-
-                            } else {
-                              statusMessage.textContent = "Filling of schedule fields failed. Automation halted.";
-                              console.error("Schedule fields filling failed:", scheduleResponse);
-                            }
-                          }
-                        );
-
-                      } else {
-                        statusMessage.textContent = "Filling of location fields failed. Halting automation.";
-                        console.error("Location fields filling failed:", response);
-                      }
-                    }
-                  );
-                };
-
-                if (clicksNeeded > 0) {
-                  console.log(`Sending message to content.js to click "Add Another Stop" button ${clicksNeeded} times.`);
-                  chrome.tabs.sendMessage(
-                    targetTabId,
-                    { action: "click_add_stop_button", clicks: clicksNeeded, expectedCount: expectedLocationFields },
-                    (response) => {
-                      if (chrome.runtime.lastError) {
-                        console.error("Error sending message to click_add_stop_button:", chrome.runtime.lastError.message);
-                        statusMessage.textContent = `Error automating clicks: ${chrome.runtime.lastError.message}`;
-                      } else if (response && response.status === "success") {
-                        statusMessage.textContent = `Successfully clicked "Add Another Stop" button ${clicksNeeded} times. Proceeding to fill fields.`;
-                        console.log("Button clicks automation successful. Proceeding to fill fields.");
-                        proceedToFillFields(); // Call function to fill fields after clicks
-                      } else {
-                        statusMessage.textContent = "Automation of button clicks failed. Halting automation.";
-                        console.error("Button clicks automation failed:", response);
-                      }
-                    }
-                  );
-                } else {
-                  statusMessage.textContent = "No additional stops to add. Proceeding to fill fields.";
-                  console.log("No additional stops to add. Proceeding to fill fields.");
-                  proceedToFillFields(); // Call function to fill fields directly
-                }
-              } else {
-                statusMessage.textContent = "Some location data fetches failed. Automation halted.";
-                console.error("Some location data fetches failed. Check console for details.");
-              }
-            } else {
-              console.error("No response received for session data request.");
-              statusMessage.textContent = "Error: No session data received.";
-            }
-          },
-        );
-      },
-    );
-  } else {
-    console.log(
-      `Not on the exact target page (${expectedTargetUrl}), skipping field filling. Current targetTabUrl: ${targetTabUrl}`,
-    );
-    statusMessage.textContent = `Please navigate to ${expectedTargetUrl} to fill fields.`;
+  } catch (error) {
+    statusMessage.textContent = `Automation failed: ${error.message}`;
+    console.error("Field filling automation failed:", error);
   }
 }
 
@@ -377,13 +294,8 @@ function pollForResult(jobId) {
   const interval = setInterval(async () => {
     try {
       const response = await fetch(`http://127.0.0.1:8000/status/${jobId}`);
-
-      if (!response.ok) {
-        throw new Error(`HTTP error! status: ${response.status}`);
-      }
-
+      if (!response.ok) throw new Error(`HTTP error! status: ${response.status}`);
       const data = await response.json();
-
       if (data.status === "completed") {
         clearInterval(interval);
         statusMessage.textContent = "Processing complete!";
@@ -392,22 +304,38 @@ function pollForResult(jobId) {
     } catch (error) {
       clearInterval(interval);
       console.error("Error polling for results:", error);
-      statusMessage.textContent =
-        "Error polling for results. See console for details.";
+      statusMessage.textContent = "Error polling for results. See console for details.";
     }
   }, 5000);
 }
 
 function displayResults(data) {
-  resultsContainer.innerHTML = ""; // Clear previous results
+  resultsContainer.innerHTML = "";
+  selectedCustomer = null;
+
+  const customerSearchContainer = document.createElement('div');
+  customerSearchContainer.className = 'customer-search-container';
+  const customerSearchLabel = document.createElement('label');
+  customerSearchLabel.setAttribute('for', 'customer-search');
+  customerSearchLabel.textContent = 'Customer:';
+  const customerSearchInput = document.createElement('input');
+  customerSearchInput.type = 'text';
+  customerSearchInput.id = 'customer-search';
+  customerSearchInput.placeholder = 'Search for a customer...';
+  const customerResultsDropdown = document.createElement('div');
+  customerResultsDropdown.id = 'customer-results-dropdown';
+  customerSearchContainer.appendChild(customerSearchLabel);
+  customerSearchContainer.appendChild(customerSearchInput);
+  customerSearchContainer.appendChild(customerResultsDropdown);
+  resultsContainer.appendChild(customerSearchContainer);
+  customerSearchInput.addEventListener('input', handleCustomerSearch);
 
   const { orders } = data;
   if (!orders || orders.length === 0) {
-    resultsContainer.innerHTML = "<p>No orders found.</p>";
+    resultsContainer.innerHTML += "<p>No orders found.</p>";
     return;
   }
 
-  // Group orders by 'load' (now referred to as 'Order' in UI)
   const ordersByLoad = orders.reduce((acc, order) => {
     (acc[order.load] = acc[order.load] || []).push(order);
     return acc;
@@ -415,17 +343,14 @@ function displayResults(data) {
 
   for (const loadNumber in ordersByLoad) {
     const loadStops = ordersByLoad[loadNumber];
-
     const detailsElement = document.createElement("details");
-    detailsElement.classList.add("order-group"); // Add class for styling
+    detailsElement.classList.add("order-group");
     const summaryElement = document.createElement("summary");
-
     const summaryContent = document.createElement("div");
     summaryContent.style.display = "flex";
     summaryContent.style.justifyContent = "space-between";
     summaryContent.style.alignItems = "center";
     summaryContent.style.width = "100%";
-
     const summaryText = document.createElement("span");
     summaryText.textContent = `Order: ${loadNumber} (${loadStops.length} stops)`;
     summaryContent.appendChild(summaryText);
@@ -433,122 +358,34 @@ function displayResults(data) {
     const fillDataBtn = document.createElement("button");
     fillDataBtn.textContent = "Fill Data";
     fillDataBtn.classList.add("fill-data-btn");
+    fillDataBtn.disabled = true;
     fillDataBtn.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
-      triggerFieldFilling(loadStops); // Pass the specific loadStops for this order
+      triggerFieldFilling(loadStops);
     });
     summaryContent.appendChild(fillDataBtn);
-
     summaryElement.appendChild(summaryContent);
     detailsElement.appendChild(summaryElement);
 
     const orderDetailsDiv = document.createElement("div");
     orderDetailsDiv.classList.add("order-details");
-
     loadStops.forEach((stop, index) => {
       const stopDiv = document.createElement("div");
       stopDiv.classList.add("stop-item");
-      stopDiv.dataset.load = stop.load; // Store load number for identification
-      stopDiv.dataset.index = index; // Store original index for identification
-
       for (const key in stop) {
         const label = document.createElement("label");
-        label.textContent = `${key.replace(/_/g, " ")}:`; // Format key for display
-
+        label.textContent = `${key.replace(/_/g, " ")}:`;
         const input = document.createElement("input");
         input.type = "text";
         input.value = stop[key];
-        input.dataset.key = key; // Store original key for identification
         input.classList.add("editable-field");
-        input.id = `order-${loadNumber}-stop-${index}-${key}`; // Unique ID
-
         stopDiv.appendChild(label);
         stopDiv.appendChild(input);
       }
-
-      // Add Pickup/Delivery toggle
-      const toggleContainer = document.createElement("div");
-      toggleContainer.classList.add("toggle-container");
-      const toggleLabel = document.createElement("label");
-      toggleLabel.textContent = "Type:";
-      const toggleSwitch = document.createElement("input");
-      toggleSwitch.type = "checkbox";
-      toggleSwitch.classList.add("pickup-delivery-toggle");
-      toggleSwitch.id = `order-${loadNumber}-stop-${index}-type-toggle`;
-
-      const toggleSpan = document.createElement("span");
-      toggleSpan.classList.add("slider", "round");
-
-      const initialType = index === 0 ? "Pickup" : "Delivery";
-      toggleSwitch.checked = initialType === "Pickup"; // Checked for Pickup, unchecked for Delivery
-
-      const typeDisplay = document.createElement("span");
-      typeDisplay.classList.add("type-display");
-      typeDisplay.textContent = initialType;
-
-      toggleSwitch.addEventListener("change", () => {
-        typeDisplay.textContent = toggleSwitch.checked ? "Pickup" : "Delivery";
-      });
-
-      const switchLabel = document.createElement("label");
-      switchLabel.classList.add("switch");
-      switchLabel.appendChild(toggleSwitch);
-      switchLabel.appendChild(toggleSpan);
-
-      toggleContainer.appendChild(toggleLabel);
-      toggleContainer.appendChild(typeDisplay); // Display current type next to toggle
-      toggleContainer.appendChild(switchLabel);
-      stopDiv.appendChild(toggleContainer);
-
-      const actionsDiv = document.createElement("div");
-      actionsDiv.classList.add("stop-actions");
-
-      const saveBtn = document.createElement("button");
-      saveBtn.textContent = "Save";
-      saveBtn.classList.add("save-btn");
-      saveBtn.addEventListener("click", (event) => {
-        const editedStop = {};
-        stopDiv.querySelectorAll(".editable-field").forEach((input) => {
-          editedStop[input.dataset.key] = input.value;
-        });
-        editedStop.type = toggleSwitch.checked ? "Pickup" : "Delivery"; // Add type to saved stop
-        console.log("Saved stop:", editedStop);
-        statusMessage.textContent = `Stop ${stop.load}-${index + 1} (${editedStop.type}) saved!`;
-      });
-
-      const cancelBtn = document.createElement("button");
-      cancelBtn.textContent = "Cancel";
-      cancelBtn.classList.add("cancel-btn");
-      cancelBtn.addEventListener("click", () => {
-        for (const key in stop) {
-          const input = stopDiv.querySelector(`input[data-key="${key}"]`);
-          if (input) {
-            input.value = stop[key];
-          }
-        }
-        toggleSwitch.checked = initialType === "Pickup"; // Revert toggle state
-        typeDisplay.textContent = initialType; // Revert display text
-        statusMessage.textContent = `Changes for stop ${stop.load}-${index + 1} cancelled.`;
-      });
-
-      actionsDiv.appendChild(saveBtn);
-      actionsDiv.appendChild(cancelBtn);
-      stopDiv.appendChild(actionsDiv);
       orderDetailsDiv.appendChild(stopDiv);
     });
-
     detailsElement.appendChild(orderDetailsDiv);
     resultsContainer.appendChild(detailsElement);
-  }
-
-  // After processing is complete and displayed, attempt to fill fields
-  if (targetTabId && targetTabUrl) {
-    // triggerFieldFilling(FIELD_DESCRIPTIONS);    } else {
-    console.error(
-      "Target tab ID or URL is null after processing. Cannot trigger field filling.",
-    );
-    statusMessage.textContent =
-      "Processing complete, but cannot fill fields: target tab info missing.";
   }
 }

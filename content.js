@@ -1,6 +1,54 @@
 // content.js
 
 /**
+ * Waits for an element to appear in the DOM and be visible.
+ * @param {string} selector The CSS selector for the element.
+ * @param {number} timeout The timeout in milliseconds.
+ * @returns {Promise<Element|null>} A promise that resolves with the element or null if timed out.
+ */
+function waitForElement(selector, timeout) {
+  return new Promise((resolve) => {
+    const interval = setInterval(() => {
+      const element = document.querySelector(selector);
+      if (element && window.getComputedStyle(element).display !== "none") {
+        clearInterval(interval);
+        resolve(element);
+      }
+    }, 250); // check every 250ms
+
+    setTimeout(() => {
+      clearInterval(interval);
+      console.warn(`waitForElement: timed out waiting for selector "${selector}"`);
+      resolve(null);
+    }, timeout);
+  });
+}
+
+/**
+ * Waits for an element to disappear from the DOM or become hidden.
+ * @param {string} selector The CSS selector for the element.
+ * @param {number} timeout The timeout in milliseconds.
+ * @returns {Promise<boolean>} A promise that resolves with true if the element disappeared, or false if it timed out.
+ */
+function waitForElementToDisappear(selector, timeout) {
+  return new Promise((resolve) => {
+    const interval = setInterval(() => {
+      const element = document.querySelector(selector);
+      if (!element || window.getComputedStyle(element).display === "none") {
+        clearInterval(interval);
+        resolve(true);
+      }
+    }, 250); // check every 250ms
+
+    setTimeout(() => {
+      clearInterval(interval);
+      console.warn(`waitForElementToDisappear: timed out waiting for selector "${selector}" to disappear`);
+      resolve(false);
+    }, timeout);
+  });
+}
+
+/**
  * Sets the value of a React-controlled input element and dispatches the necessary events.
  * This method is more reliable for frameworks like React that might otherwise ignore direct .value assignments.
  * @param {HTMLElement} input The input-like element.
@@ -34,352 +82,255 @@ function setReactInputValue(input, value) {
   input.dispatchEvent(changeEvent);
 }
 
+// Helper to find a button in a panel identified by text
+function findButtonInPanel(panelText) {
+    const labels = Array.from(document.querySelectorAll('.lbl-base'));
+    const targetLabel = labels.find(label => label.textContent.trim() === panelText);
+    if (targetLabel) {
+        const panelRow = targetLabel.closest('.pnl-panelRow');
+        if (panelRow) {
+            return panelRow.querySelector('button');
+        }
+    }
+    return null;
+}
+
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.action === "fill_fields") {
     console.log("Content script: Received 'fill_fields' message.");
-    console.log(
-      "Content script: Field descriptions:",
-      message.fieldDescriptions,
-    );
     const fieldDescriptions = message.fieldDescriptions;
     fillInputFields(fieldDescriptions);
-    sendResponse({
-      status: "fields_filled",
-      message: "Fields filling attempted.",
-    });
+    sendResponse({ status: "fields_filled", message: "Fields filling attempted." });
   } else if (message.action === "get_session_data") {
     console.log("Content script: Received 'get_session_data' message.");
     const authToken = sessionStorage.getItem("auth-token");
     const instanceIdentifier = sessionStorage.getItem("instanceIdentifier");
-    sendResponse({
-      authToken: authToken,
-      instanceIdentifier: instanceIdentifier,
-    });
+    sendResponse({ authToken: authToken, instanceIdentifier: instanceIdentifier });
+  } else if (message.action === "fill_customer_field") {
+    (async () => {
+        const errorMsg = (msg) => {
+            console.error(`fill_customer_field Error: ${msg}`);
+            sendResponse({ status: "failure", error: msg });
+        };
+        try {
+            const parentElement = document.getElementById("textboxCustomerId");
+            if (!parentElement) return errorMsg("Customer field parent not found.");
+            const inputField = parentElement.querySelector('input.txt-inputBase');
+            if (!inputField) return errorMsg("Customer input field not found.");
+            setReactInputValue(inputField, message.customerName);
+
+            const overlay = await waitForElement(".ovr-overlay", 5000);
+            if (!overlay) return errorMsg("Customer overlay did not appear.");
+            
+            const firstItem = overlay.querySelector(".row-base.row-hoverShade");
+            if (!firstItem) return errorMsg("No item to click in customer overlay.");
+            
+            firstItem.click();
+            await waitForElementToDisappear(".ovr-overlay", 5000);
+            sendResponse({ status: "success" });
+        } catch (e) {
+            errorMsg(e.message);
+        }
+    })();
+    return true;
+  } else if (message.action === "fill_pickup_fields") {
+    (async () => {
+        const errorMsg = (msg) => {
+            console.error(`fill_pickup_fields Error: ${msg}`);
+            sendResponse({ status: "failure", error: msg });
+        };
+        try {
+            const locParent = document.querySelectorAll('[id="textboxLocationId"]')[0];
+            if (!locParent) return errorMsg("Pickup location parent not found.");
+            const locInput = locParent.querySelector('input.txt-inputBase');
+            if (!locInput) return errorMsg("Pickup location input not found.");
+            
+            setReactInputValue(locInput, message.pickupAddress);
+            const overlay = await waitForElement(".ovr-overlay", 5000);
+            if (!overlay) return errorMsg("Pickup location overlay did not appear.");
+            
+            const firstItem = overlay.querySelector(".row-base.row-hoverShade");
+            if (!firstItem) return errorMsg("No item to click in pickup overlay.");
+            firstItem.click();
+            if (!await waitForElementToDisappear(".ovr-overlay", 5000)) return errorMsg("Pickup overlay did not disappear.");
+
+            const earlyParent = document.querySelectorAll('[id="textboxSchedArriveEarly"]')[0];
+            if (!earlyParent) return errorMsg("Pickup 'Arrive Early' parent not found.");
+            const earlyInput = earlyParent.querySelector('input.txt-inputBase');
+            if (!earlyInput) return errorMsg("Pickup 'Arrive Early' input not found.");
+            setReactInputValue(earlyInput, message.arriveEarly);
+
+            const lateParent = document.querySelectorAll('[id="textboxSchedArriveLate"]')[0];
+            if (!lateParent) return errorMsg("Pickup 'Arrive Late' parent not found.");
+            const lateInput = lateParent.querySelector('input.txt-inputBase');
+            if (!lateInput) return errorMsg("Pickup 'Arrive Late' input not found.");
+            setReactInputValue(lateInput, message.arriveLate);
+
+            sendResponse({ status: "success" });
+        } catch (e) {
+            errorMsg(e.message);
+        }
+    })();
+    return true;
   } else if (message.action === "click_add_stop_button") {
-    console.log(
-      `Content script: Received 'click_add_stop_button' message. Clicks: ${message.clicks}`,
-    );
-    const button = document.getElementById("buttonAddAnotherStop");
-    if (button) {
-      (async () => {
-        for (let i = 0; i < message.clicks; i++) {
-          button.click();
-          console.log(
-            `Content script: Clicked "Add Another Stop" button ${
-              i + 1
-            } time(s).`,
-          );
-          // Wait a bit for the UI to react to the click before the next one
-          await new Promise((resolve) => setTimeout(resolve, 250));
-        }
+    (async () => {
+        const errorMsg = (msg) => {
+            console.error(`click_add_stop_button Error: ${msg}`);
+            sendResponse({ status: "failure", error: msg });
+        };
+        try {
+            const button = document.getElementById("buttonAddAnotherStop");
+            if (!button) return errorMsg("'buttonAddAnotherStop' not found.");
 
-        // Now, poll for the DOM to update with the new fields
-        const expectedCount = message.expectedCount;
-        const maxAttempts = 40; // Poll for 10 seconds
-        let attempts = 0;
-
-        const pollForElements = setInterval(() => {
-          const elements = document.querySelectorAll(
-            '[id="textboxLocationId"]',
-          );
-          if (elements.length >= expectedCount) {
-            clearInterval(pollForElements);
-            console.log(
-              `Content script: Found ${elements.length} location fields. Expected at least ${expectedCount}. Proceeding.`,
-            );
-            sendResponse({ status: "success", clickedCount: message.clicks });
-          } else {
-            attempts++;
-            if (attempts >= maxAttempts) {
-              clearInterval(pollForElements);
-              console.error(
-                `Content script: Timed out waiting for location fields. Found ${elements.length}, expected ${expectedCount}.`,
-              );
-              sendResponse({
-                status: "failure",
-                error: `Timed out waiting for fields. Found ${elements.length}, expected ${expectedCount}.`,
-              });
+            for (let i = 0; i < message.clicks; i++) {
+                button.click();
+                await new Promise(resolve => setTimeout(resolve, 250));
             }
-          }
-        }, 250);
-      })();
 
-      return true; // Indicates an asynchronous response.
-    } else {
-      console.error("Content script: 'buttonAddAnotherStop' not found.");
-      sendResponse({ status: "failure", error: "Button not found" });
-    }
+            // Restore robust polling
+            const { expectedCount } = message;
+            let attempts = 0;
+            const maxAttempts = 40; // 10 seconds
+            const poll = setInterval(() => {
+                const elements = document.querySelectorAll('[id="textboxLocationId"]');
+                if (elements.length >= expectedCount) {
+                    clearInterval(poll);
+                    sendResponse({ status: "success" });
+                } else {
+                    attempts++;
+                    if (attempts >= maxAttempts) {
+                        clearInterval(poll);
+                        errorMsg(`Timed out waiting for fields. Found ${elements.length}, expected ${expectedCount}.`);
+                    }
+                }
+            }, 250);
+        } catch(e) {
+            errorMsg(e.message);
+        }
+    })();
+    return true;
   } else if (message.action === "fill_location_fields") {
-    console.log(
-      `Content script: Received 'fill_location_fields' message. Filling ${message.fullAddresses.length} fields.`,
-    );
-    let success = true;
-    const locationInputFields = document.querySelectorAll(
-      '[id="textboxLocationId"]',
-    );
+    (async () => {
+        const errorMsg = (msg) => {
+            console.error(`fill_location_fields Error: ${msg}`);
+            sendResponse({ status: "failure", error: msg });
+        };
+        try {
+            const fields = document.querySelectorAll('[id="textboxLocationId"]');
+            if (fields.length < message.fullAddresses.length + 1) return errorMsg("Not enough location fields for all deliveries.");
+            
+            for (let i = 0; i < message.fullAddresses.length; i++) {
+                const parent = fields[i + 1];
+                const input = parent.querySelector('input.txt-inputBase');
+                if (!input) return errorMsg(`Input field not found for delivery ${i + 1}.`);
+                
+                setReactInputValue(input, message.fullAddresses[i]);
+                const overlay = await waitForElement(".ovr-overlay", 5000);
+                if (!overlay) return errorMsg(`Overlay did not appear for delivery ${i + 1}.`);
+                
+                const item = overlay.querySelector(".row-base.row-hoverShade");
+                if (!item) return errorMsg(`No item to click in overlay for delivery ${i + 1}.`);
+                item.click();
 
-    if (locationInputFields.length === 0) {
-      console.error(
-        "Content script: No elements with id 'textboxLocationId' found.",
-      );
-      sendResponse({
-        status: "failure",
-        error: "No location input fields found.",
-      });
-      return;
-    }
-
-    message.fullAddresses.forEach((address, index) => {
-      const parentElement = locationInputFields[index + 1]; // This is the div with the ID
-      if (parentElement) {
-        const inputField = parentElement.querySelector('input.txt-inputBase'); // Target the actual input
-        if (inputField) {
-          setReactInputValue(inputField, address);
-          console.log(
-            `Content script: Filled location input field ${
-              index + 1
-            } with ${address}`,
-          );
-        } else {
-          console.warn(
-            `Content script: Input field not found within parent for address at index ${
-              index + 1
-            }. Parent:`, parentElement
-          );
-          success = false;
+                if (!await waitForElementToDisappear(".ovr-overlay", 5000)) return errorMsg(`Overlay did not disappear for delivery ${i + 1}.`);
+            }
+            sendResponse({ status: "success" });
+        } catch (e) {
+            errorMsg(e.message);
         }
-      } else {
-        console.warn(
-          `Content script: Parent element not found for address at index ${
-            index + 1
-          }.`,
-        );
-        success = false;
-      }
-    });
-    sendResponse({ status: success ? "success" : "failure" });
+    })();
+    return true;
   } else if (message.action === "fill_schedule_fields") {
-    console.log(`Content script: Received 'fill_schedule_fields' message.`);
-    let success = true;
-    const { arriveEarly, arriveLate, stopCount } = message; // Get stopCount
-
-    const earlyInputFields = document.querySelectorAll(
-      '[id="textboxSchedArriveEarly"]',
-    );
-    if (earlyInputFields.length < stopCount + 1) {
-      // Check if enough fields exist with offset
-      console.warn(
-        "Content script: Not enough elements with id 'textboxSchedArriveEarly' found for all stops.",
-      );
-      success = false;
-    } else {
-      // Start from index 1 in DOM elements, corresponding to index 0 in data
-      for (let i = 0; i < stopCount; i++) {
-        const parentElement = earlyInputFields[i + 1];
-        if (parentElement) {
-          const inputField = parentElement.querySelector('input.txt-inputBase'); // Target the actual input
-          if (inputField) {
-            setReactInputValue(inputField, arriveEarly);
-            console.log(
-              `Content script: Filled textboxSchedArriveEarly field ${
-                i + 1
-              } with ${arriveEarly}`,
-            );
-          } else {
-            console.warn(
-              `Content script: Input field not found within parent for textboxSchedArriveEarly field ${
-                i + 1
-              }. Parent:`, parentElement
-            );
-            success = false;
-          }
-        } else {
-          console.warn(
-            `Content script: Parent element not found for textboxSchedArriveEarly field ${
-              i + 1
-            }.`,
-          );
-          success = false;
+    (async () => {
+        const { arriveEarly, arriveLate, stopCount } = message;
+        const earlyFields = document.querySelectorAll('[id="textboxSchedArriveEarly"]');
+        const lateFields = document.querySelectorAll('[id="textboxSchedArriveLate"]');
+        if (earlyFields.length < stopCount + 1 || lateFields.length < stopCount + 1) {
+            sendResponse({ status: "failure", error: "Not enough schedule fields found." });
+            return;
         }
-      }
-    }
-
-    const lateInputFields = document.querySelectorAll(
-      '[id="textboxSchedArriveLate"]',
-    );
-    if (lateInputFields.length < stopCount + 1) {
-      // Check if enough fields exist with offset
-      console.warn(
-        "Content script: Not enough elements with id 'textboxSchedArriveLate' found for all stops.",
-      );
-      success = false;
-    } else {
-      // Start from index 1 in DOM elements, corresponding to index 0 in data
-      for (let i = 0; i < stopCount; i++) {
-        const parentElement = lateInputFields[i + 1];
-        if (parentElement) {
-          const inputField = parentElement.querySelector('input.txt-inputBase'); // Target the actual input
-          if (inputField) {
-            setReactInputValue(inputField, arriveLate);
-            console.log(
-              `Content script: Filled textboxSchedArriveLate field ${
-                i + 1
-              } with ${arriveLate}`,
-            );
-          } else {
-            console.warn(
-              `Content script: Input field not found within parent for textboxSchedArriveLate field ${
-                i + 1
-              }. Parent:`, parentElement
-            );
-            success = false;
-          }
-        } else {
-          console.warn(
-            `Content script: Parent element not found for textboxSchedArriveLate field ${
-              i + 1
-            }.`,
-          );
-          success = false;
+        for (let i = 0; i < stopCount; i++) {
+            const earlyInput = earlyFields[i + 1].querySelector('input.txt-inputBase');
+            const lateInput = lateFields[i + 1].querySelector('input.txt-inputBase');
+            if(earlyInput) setReactInputValue(earlyInput, arriveEarly);
+            if(lateInput) setReactInputValue(lateInput, arriveLate);
         }
-      }
-    }
-    sendResponse({ status: success ? "success" : "failure" });
+        sendResponse({ status: "success" });
+    })();
+    return true;
   } else if (message.action === "fill_detail_fields") {
-    console.log(
-      `Content script: Received 'fill_detail_fields' message. Filling ${message.detailFieldsData.length} stops.`,
-    );
-    let success = true;
-    const { detailFieldsData } = message;
-
-    const locationCodeInputs = document.querySelectorAll(
-      '[id="textboxLocationCode"]',
-    );
-    const locationNameInputs = document.querySelectorAll(
-      '[id="textboxLocationName"]',
-    );
-    const address1Inputs = document.querySelectorAll('[id="textboxAddress"]');
-    const address2Inputs = document.querySelectorAll('[id="textboxAddress2"]');
-    const cityStateInputs = document.querySelectorAll('[id="citystate"]');
-
-    detailFieldsData.forEach((data, index) => {
-      // Location Code
-      const locCodeParent = locationCodeInputs[index + 1]; // +1 to skip the first field
-      if (locCodeParent) {
-        const locCodeInput = locCodeParent.querySelector('input.txt-inputBase');
-        if (locCodeInput) {
-          setReactInputValue(locCodeInput, data.locationCode);
-          console.log(
-            `Content script: Filled textboxLocationCode ${index + 1} with ${
-              data.locationCode
-            }`,
-          );
-        } else {
-          console.warn(
-            `Content script: Input field not found within parent for textboxLocationCode ${index + 1}. Parent:`, locCodeParent
-          );
-          success = false;
+    (async () => {
+        const { detailFieldsData } = message;
+        const groups = {
+            locationCode: document.querySelectorAll('[id="textboxLocationCode"]'),
+            locationName: document.querySelectorAll('[id="textboxLocationName"]'),
+            address1: document.querySelectorAll('[id="textboxAddress"]'),
+            address2: document.querySelectorAll('[id="textboxAddress2"]'),
+            cityStateZip: document.querySelectorAll('[id="citystate"]'),
+        };
+        for (let i = 0; i < detailFieldsData.length; i++) {
+            const data = detailFieldsData[i];
+            const index = i + 1;
+            if(groups.locationCode[index]) setReactInputValue(groups.locationCode[index].querySelector('input.txt-inputBase'), data.locationCode);
+            if(groups.locationName[index]) setReactInputValue(groups.locationName[index].querySelector('input.txt-inputBase'), data.locationName);
+            if(groups.address1[index]) setReactInputValue(groups.address1[index].querySelector('input.txt-inputBase'), data.address1);
+            if(data.address2 && groups.address2[index]) setReactInputValue(groups.address2[index].querySelector('input.txt-inputBase'), data.address2);
+            if(groups.cityStateZip[index]) setReactInputValue(groups.cityStateZip[index].querySelector('input.txt-inputBase'), data.cityStateZip);
         }
-      } else {
-        console.warn(
-          `Content script: Parent element not found for textboxLocationCode ${index + 1}.`,
-        );
-        success = false;
-      }
+        sendResponse({ status: "success" });
+    })();
+    return true;
+  } else if (message.action === "fill_reference_fields") {
+    (async () => {
+        const errorMsg = (msg) => {
+            console.error(`fill_reference_fields Error: ${msg}`);
+            sendResponse({ status: "failure", error: msg });
+        };
+        try {
+            const refButton = findButtonInPanel("Reference Numbers");
+            if (!refButton) return errorMsg("Could not find 'Reference Numbers' button.");
+            refButton.click();
+            await waitForElement('#tableStopReferenceNumbersQuickAddTableRow');
 
-      // Location Name
-      const locNameParent = locationNameInputs[index + 1]; // +1 to skip the first field
-      if (locNameParent) {
-        const locNameInput = locNameParent.querySelector('input.txt-inputBase');
-        if (locNameInput) {
-          setReactInputValue(locNameInput, data.locationName);
-          console.log(
-            `Content script: Filled textboxLocationName ${index + 1} with ${
-              data.locationName
-            }`,
-          );
-        } else {
-          console.warn(
-            `Content script: Input field not found within parent for textboxLocationName ${index + 1}. Parent:`, locNameParent
-          );
-          success = false;
-        }
-      } else {
-        console.warn(
-          `Content script: Parent element not found for textboxLocationName ${index + 1}.`,
-        );
-        success = false;
-      }
+            for (let i = 0; i < message.stops.length; i++) {
+                if (i > 0) {
+                    const addButton = document.getElementById('quickAddButton');
+                    if (!addButton) return errorMsg("'quickAddButton' not found.");
+                    addButton.click();
+                    await new Promise(resolve => setTimeout(resolve, 500)); 
+                }
 
-      // Address1
-      const addr1Parent = address1Inputs[index + 1]; // +1 to skip the first field
-      if (addr1Parent) {
-        const addr1Input = addr1Parent.querySelector('input.txt-inputBase');
-        if (addr1Input) {
-          setReactInputValue(addr1Input, data.address1);
-          console.log(
-            `Content script: Filled textboxAddress ${index + 1} with ${
-              data.address1
-            }`,
-          );
-        } else {
-          console.warn(
-            `Content script: Input field not found within parent for textboxAddress ${index + 1}. Parent:`, addr1Parent
-          );
-          success = false;
-        }
-      } else {
-        console.warn(`Content script: Parent element not found for textboxAddress ${index + 1}.`);
-        success = false;
-      }
+                const refRows = document.querySelectorAll('#tableStopReferenceNumbers .row-hoverShade');
+                const currentRow = refRows[i];
+                if (!currentRow) return errorMsg(`Reference row ${i} not found.`);
+                
+                const typeInput = currentRow.querySelector('#textboxReferenceQual input.txt-inputBase');
+                if (!typeInput) return errorMsg(`Type input not found for ref ${i}.`);
+                setReactInputValue(typeInput, "Pickup Number");
 
-      // Address2 (conditional)
-      const addr2Parent = address2Inputs[index + 1]; // +1 to skip the first field
-      if (addr2Parent && data.address2) {
-        const addr2Input = addr2Parent.querySelector('input.txt-inputBase');
-        if (addr2Input) {
-          setReactInputValue(addr2Input, data.address2);
-          console.log(
-            `Content script: Filled textboxAddress2 ${index + 1} with ${
-              data.address2
-            }`,
-          );
-        } else {
-          console.warn(
-            `Content script: Input field not found within parent for textboxAddress2 ${index + 1}. Parent:`, addr2Parent
-          );
-        }
-      } else if (!addr2Parent) {
-        console.warn(
-          `Content script: Parent element not found for textboxAddress2 ${
-            index + 1
-          } (skipped if data.address2 is empty).`,
-        );
-      }
+                const refNumInput = currentRow.querySelector('#textboxReferenceNumber input.txt-inputBase');
+                if (!refNumInput) return errorMsg(`Ref Number input not found for ref ${i}.`);
+                setReactInputValue(refNumInput, message.stops[i].po_number);
 
-      // City/State/Zip
-      const cityStateParent = cityStateInputs[index + 1]; // +1 to skip the first field
-      if (cityStateParent) {
-        const cityStateInput = cityStateParent.querySelector('input.txt-inputBase');
-        if (cityStateInput) {
-          setReactInputValue(cityStateInput, data.cityStateZip);
-          console.log(
-            `Content script: Filled citystate ${index + 1} with ${
-              data.cityStateZip
-            }`,
-          );
-        } else {
-          console.warn(
-            `Content script: Input field not found within parent for citystate ${index + 1}. Parent:`, cityStateParent
-          );
-          success = false;
+                const sendToDriverDiv = currentRow.querySelector('#textboxSendToDriver');
+                if (!sendToDriverDiv) return errorMsg(`Send to Driver div not found for ref ${i}.`);
+                sendToDriverDiv.querySelector('input.txt-inputBase').click();
+
+                const overlay = await waitForElement('.ovr-overlay');
+                if (!overlay) return errorMsg(`'Send to Driver' overlay did not appear for ref ${i}.`);
+
+                const yesOption = Array.from(overlay.querySelectorAll('.row-base')).find(opt => opt.textContent.trim() === 'Yes');
+                if (!yesOption) return errorMsg(`'Yes' option not found for ref ${i}.`);
+                
+                yesOption.click();
+                await waitForElementToDisappear('.ovr-overlay');
+            }
+            sendResponse({ status: "success" });
+        } catch (e) {
+            errorMsg(e.message);
         }
-      } else {
-        console.warn(`Content script: Parent element not found for citystate ${index + 1}.`);
-        success = false;
-      }
-    });
-    sendResponse({ status: success ? "success" : "failure" });
+    })();
+    return true;
   }
 });
 
@@ -406,22 +357,12 @@ function fillInputFields(fieldDescriptions) {
           randomData = "Random Data " + Math.floor(Math.random() * 1000);
         }
         setReactInputValue(inputField, randomData);
-        console.log(
-          `Content script: Filled '${field.field}' with data: '${randomData}'`,
-        );
-
-        console.log(
-          `Content script: Dispatched 'input' and 'change' events for '${field.field}'.`,
-        );
+        console.log(`Content script: Filled '${field.field}' with data: '${randomData}'`);
       } else {
-        console.warn(
-          `Content script: Input field with class '${field.input_class}' or generic 'input' not found within parent '${field.parent_id}' for field '${field.field}'.`,
-        );
+        console.warn(`Input field with class '${field.input_class}' or generic 'input' not found within parent '${field.parent_id}' for field '${field.field}'.`);
       }
     } else {
-      console.warn(
-        `Content script: Parent element with ID '${field.parent_id}' not found for field '${field.field}'.`,
-      );
+      console.warn(`Parent element with ID '${field.parent_id}' not found for field '${field.field}'.`);
     }
   });
   console.log("Content script: Finished attempting to fill input fields.");
