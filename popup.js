@@ -58,45 +58,61 @@ async function searchCustomers(searchTerm) {
         return;
     }
 
-    chrome.tabs.sendMessage(targetTabId, { action: "get_session_data" }, async (response) => {
-        if (chrome.runtime.lastError || !response || !response.authToken || !response.instanceIdentifier) {
-            console.error("Could not get session data for customer search:", chrome.runtime.lastError?.message);
+    chrome.scripting.executeScript({
+        target: { tabId: targetTabId },
+        files: ["content.js"]
+    }, () => {
+        if (chrome.runtime.lastError) {
+            console.error("Error injecting script for customer search:", chrome.runtime.lastError.message);
+            const resultsDropdown = document.getElementById('customer-results-dropdown');
+            resultsDropdown.innerHTML = `<div class="result-item">Error: Could not connect to the page. ${chrome.runtime.lastError.message}</div>`;
+            resultsDropdown.style.display = 'block';
             return;
         }
-        
-        const { authToken, instanceIdentifier } = response;
 
-        try {
-            const fetchResponse = await fetch("https://tms-reif.mcleodhosted.com:5695/mcleod-api-lme/lme/ar/customer", {
-                method: "PATCH",
-                headers: {
-                    "accept": "application/json",
-                    "authorization": `Bearer ${authToken}`,
-                    "content-type": "application/json",
-                    "x-client-id": instanceIdentifier,
-                },
-                body: JSON.stringify({
-                    lm_search: searchTerm,
-                    _field_list: {
-                        layoutName: "lme/ar/CustomerLookup",
-                        extraFields: "lme/dispatch/order-customer"
-                    }
-                }),
-                credentials: "include"
-            });
-
-            if (!fetchResponse.ok) {
-                throw new Error(`API error! status: ${fetchResponse.status}`);
+        chrome.tabs.sendMessage(targetTabId, { action: "get_session_data" }, async (response) => {
+            if (chrome.runtime.lastError || !response || !response.authToken || !response.instanceIdentifier) {
+                console.error("Could not get session data for customer search:", chrome.runtime.lastError?.message);
+                const resultsDropdown = document.getElementById('customer-results-dropdown');
+                resultsDropdown.innerHTML = `<div class="result-item">Could not get session data. Is the tab on the correct McLeod page?</div>`;
+                resultsDropdown.style.display = 'block';
+                return;
             }
 
-            const data = await fetchResponse.json();
-            renderCustomerResults(data.data);
-        } catch (error) {
-            console.error("Error searching customers:", error);
-            const resultsDropdown = document.getElementById('customer-results-dropdown');
-            resultsDropdown.innerHTML = '<div class="result-item">Error fetching results.</div>';
-            resultsDropdown.style.display = 'block';
-        }
+            const { authToken, instanceIdentifier } = response;
+
+            try {
+                const fetchResponse = await fetch("https://tms-reif.mcleodhosted.com:5695/mcleod-api-lme/lme/ar/customer", {
+                    method: "PATCH",
+                    headers: {
+                        "accept": "application/json",
+                        "authorization": `Bearer ${authToken}`,
+                        "content-type": "application/json",
+                        "x-client-id": instanceIdentifier,
+                    },
+                    body: JSON.stringify({
+                        lm_search: searchTerm,
+                        _field_list: {
+                            layoutName: "lme/ar/CustomerLookup",
+                            extraFields: "lme/dispatch/order-customer"
+                        }
+                    }),
+                    credentials: "include"
+                });
+
+                if (!fetchResponse.ok) {
+                    throw new Error(`API error! status: ${fetchResponse.status}`);
+                }
+
+                const data = await fetchResponse.json();
+                renderCustomerResults(data.data);
+            } catch (error) {
+                console.error("Error searching customers:", error);
+                const resultsDropdown = document.getElementById('customer-results-dropdown');
+                resultsDropdown.innerHTML = '<div class="result-item">Error fetching results.</div>';
+                resultsDropdown.style.display = 'block';
+            }
+        });
     });
 }
 
@@ -259,7 +275,7 @@ async function triggerFieldFilling(loadStops) {
     
     const clicksNeeded = loadStops.length > 1 ? loadStops.length - 1 : 0;
     if (clicksNeeded > 0) {
-        await sendMessage({ action: "click_add_stop_button", clicks: clicksNeeded });
+        await sendMessage({ action: "click_add_stop_button", clicks: clicksNeeded, expectedCount: loadStops.length });
     }
 
     const fullAddresses = results.map(r => r.fullAddress);
