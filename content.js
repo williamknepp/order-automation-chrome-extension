@@ -12,10 +12,12 @@ if (typeof window.myContentScriptInjected === "undefined") {
   function waitForElement(selector, timeout) {
     return new Promise((resolve) => {
       const interval = setInterval(() => {
-        const element = document.querySelector(selector);
-        if (element && window.getComputedStyle(element).display !== "none") {
-          clearInterval(interval);
-          resolve(element);
+        const elements = document.querySelectorAll(selector);
+        for (const element of elements) {
+          if (element && window.getComputedStyle(element).display !== "none") {
+            clearInterval(interval);
+            return resolve(element);
+          }
         }
       }, 250); // check every 250ms
 
@@ -169,15 +171,35 @@ if (typeof window.myContentScriptInjected === "undefined") {
           if (!locInput) return errorMsg("Pickup location input not found.");
 
           setReactInputValue(locInput, message.pickupAddress);
-          const firstItem = await waitForElement(
-            ".ovr-overlay .row-base.row-hoverShade",
-            10000,
-          );
-          if (!firstItem)
+          
+          const overlay = await waitForElement(".ovr-overlay", 10000);
+          if (!overlay)
             return errorMsg(
               "Pickup location overlay or its content did not appear.",
             );
-          firstItem.click();
+          
+          const allOptions = overlay.querySelectorAll(".row-base.row-hoverShade");
+          if (allOptions.length === 0) {
+            return errorMsg("No location options found in the overlay.");
+          }
+
+          // Find the correct option by matching the address number and street name
+          const addressParts = message.pickupAddress.split(' ');
+          const numberPart = addressParts.length > 0 ? addressParts[0] : '';
+          const streetPart = addressParts.length > 1 ? addressParts[1] : '';
+
+          const targetOption = Array.from(allOptions).find(opt => {
+            const addressElement = opt.querySelector("#labelAddress1");
+            if (!addressElement) return false;
+            const elementAddress = addressElement.textContent;
+            return elementAddress.includes(numberPart) && elementAddress.includes(streetPart);
+          });
+
+          if (!targetOption) {
+            return errorMsg(`Could not find location matching '${message.pickupAddress}'`);
+          }
+          
+          targetOption.click();
 
           document.body.dispatchEvent(
             new KeyboardEvent("keydown", {
@@ -400,55 +422,295 @@ if (typeof window.myContentScriptInjected === "undefined") {
             ); // Added check
 
           for (let i = 0; i < message.stops.length; i++) {
-            if (i > 0) {
-              const addButton = document.getElementById("quickAddButton");
-              if (!addButton) return errorMsg("'quickAddButton' not found.");
-              addButton.click();
-              await new Promise((resolve) => setTimeout(resolve, 500));
-            }
-
-            const refRows = document.querySelectorAll(
-              "#tableStopReferenceNumbers .row-hoverShade",
+            // On each iteration, we target the single quick-add row.
+            const quickAddRow = document.getElementById(
+              "tableStopReferenceNumbersQuickAddTableRow",
             );
-            const currentRow = refRows[i];
-            if (!currentRow) return errorMsg(`Reference row ${i} not found.`);
+            if (!quickAddRow)
+              return errorMsg("Reference number quick add row not found.");
 
-            const typeInput = currentRow.querySelector(
+            const typeInput = quickAddRow.querySelector(
               "#textboxReferenceQual input.txt-inputBase",
             );
             if (!typeInput)
               return errorMsg(`Type input not found for ref ${i}.`);
             setReactInputValue(typeInput, "Pickup Number");
 
-            const refNumInput = currentRow.querySelector(
+            // Handle 'Pickup Number' overlay
+            const typeOverlay = await waitForElement(".ovr-overlay", 5000);
+            if (!typeOverlay)
+              return errorMsg(
+                `Type selection overlay did not appear for ref ${i}.`,
+              );
+            const pickupOption = Array.from(
+              typeOverlay.querySelectorAll(".row-base"),
+            ).find((opt) => opt.textContent.trim().includes("Pickup Number"));
+            if (!pickupOption)
+              return errorMsg(`'Pickup Number' option not found for ref ${i}.`);
+            pickupOption.click();
+            await waitForElementToDisappear(".ovr-overlay", 5000);
+            await new Promise((resolve) => setTimeout(resolve, 500)); // Pause after overlay closes
+
+            // Fill the rest of the inputs in the quick-add row
+            const refNumInput = quickAddRow.querySelector(
               "#textboxReferenceNumber input.txt-inputBase",
             );
             if (!refNumInput)
               return errorMsg(`Ref Number input not found for ref ${i}.`);
             setReactInputValue(refNumInput, message.stops[i].po_number);
 
-            const sendToDriverDiv = currentRow.querySelector(
+            const sendToDriverDiv = quickAddRow.querySelector(
               "#textboxSendToDriver",
             );
             if (!sendToDriverDiv)
               return errorMsg(`Send to Driver div not found for ref ${i}.`);
-            sendToDriverDiv.querySelector("input.txt-inputBase").click();
+            sendToDriverDiv.querySelector("button.btn-base").click();
 
-            const overlay = await waitForElement(".ovr-overlay");
+            // Handle 'Send to Driver' overlay with the custom wait
+            let overlay = null;
+            let attempts = 0;
+            const maxAttempts = 20; // 5 seconds
+            await new Promise((resolve) => {
+              const poll = setInterval(() => {
+                const overlays = document.querySelectorAll(".ovr-overlay");
+                for (const o of overlays) {
+                  if (window.getComputedStyle(o).display !== "none") {
+                    const yesOption = Array.from(
+                      o.querySelectorAll(".lbl-base"),
+                    ).find((opt) => opt.textContent.trim() === "Yes");
+                    if (yesOption) {
+                      overlay = o;
+                      clearInterval(poll);
+                      return resolve();
+                    }
+                  }
+                }
+                attempts++;
+                if (attempts >= maxAttempts) {
+                  clearInterval(poll);
+                  resolve();
+                }
+              }, 250);
+            });
             if (!overlay)
               return errorMsg(
                 `'Send to Driver' overlay did not appear for ref ${i}.`,
               );
 
             const yesOption = Array.from(
-              overlay.querySelectorAll(".row-base"),
+              overlay.querySelectorAll(".lbl-base"),
             ).find((opt) => opt.textContent.trim() === "Yes");
             if (!yesOption)
               return errorMsg(`'Yes' option not found for ref ${i}.`);
-
             yesOption.click();
             await waitForElementToDisappear(".ovr-overlay");
+
+            // Click the 'Add' button to submit the reference number
+            const addButton = document.getElementById("quickAddButton");
+            if (!addButton) return errorMsg("'quickAddButton' not found.");
+            addButton.click();
+
+            // Wait for the new *display* row to appear in the tbody
+            const expectedDisplayRows = i + 1;
+            let displayAttempts = 0;
+            const maxDisplayAttempts = 40; // 10 seconds
+            await new Promise((resolve, reject) => {
+              const poll = setInterval(() => {
+                // Display rows are '.row-hoverShade' inside 'tbody'
+                const displayRows = document.querySelectorAll(
+                  "#tableStopReferenceNumbers tbody .row-hoverShade",
+                );
+                if (displayRows.length >= expectedDisplayRows) {
+                  clearInterval(poll);
+                  resolve();
+                } else {
+                  displayAttempts++;
+                  if (displayAttempts >= maxDisplayAttempts) {
+                    clearInterval(poll);
+                    reject(
+                      new Error(
+                        `Timed out waiting for reference display row ${i} to appear.`,
+                      ),
+                    );
+                  }
+                }
+              }, 250);
+            });
           }
+          sendResponse({ status: "success" });
+        } catch (e) {
+          errorMsg(e.message);
+        }
+      })();
+      return true;
+    } else if (message.action === "fill_commodity_field") {
+      (async () => {
+        const errorMsg = (msg) => {
+          console.error(`fill_commodity_field Error: ${msg}`);
+          sendResponse({ status: "failure", error: msg });
+        };
+        try {
+          const parentElement = document.getElementById("textboxCommodityId");
+          if (!parentElement)
+            return errorMsg("Commodity field parent not found.");
+          const inputField = parentElement.querySelector("input.txt-inputBase");
+          if (!inputField) return errorMsg("Commodity input field not found.");
+
+          setReactInputValue(inputField, "fak");
+
+          const commodityItem = await waitForElement(
+            ".ovr-overlay .row-base.row-hoverShade",
+            10000,
+          );
+          if (!commodityItem)
+            return errorMsg(
+              "Commodity overlay or its content did not appear within the time limit.",
+            );
+
+          commodityItem.click();
+
+          document.body.dispatchEvent(
+            new KeyboardEvent("keydown", {
+              bubbles: true,
+              cancelable: true,
+              keyCode: 27,
+              key: "Escape",
+              code: "Escape",
+            }),
+          );
+
+          if (!(await waitForElementToDisappear(".ovr-overlay", 5000))) {
+            return errorMsg("Commodity overlay did not disappear after click.");
+          }
+
+          // Find and fill the sibling Weight field
+          const commodityParent = document.getElementById("textboxCommodityId");
+          const fieldContainer = commodityParent.parentElement;
+          const weightParent = fieldContainer.querySelector("#textboxWeight");
+
+          if (!weightParent)
+            return errorMsg("Could not find sibling Weight field.");
+
+          const weightInput = weightParent.querySelector("input.txt-inputBase");
+          if (!weightInput) return errorMsg("Weight input field not found.");
+
+          setReactInputValue(weightInput, "25000");
+
+          sendResponse({ status: "success" });
+        } catch (e) {
+          errorMsg(e.message);
+        }
+      })();
+      return true;
+    } else if (message.action === "fill_equipment_type_field") {
+      (async () => {
+        const errorMsg = (msg) => {
+          console.error(`fill_equipment_type_field Error: ${msg}`);
+          sendResponse({ status: "failure", error: msg });
+        };
+        try {
+          const parentElement = document.getElementById(
+            "textboxEquipmentTypeIdEquipment",
+          );
+          if (!parentElement)
+            return errorMsg("Equipment Type field parent not found.");
+          const inputField = parentElement.querySelector("input.txt-inputBase");
+          if (!inputField)
+            return errorMsg("Equipment Type input field not found.");
+
+          setReactInputValue(inputField, "V");
+
+          const overlay = await waitForElement(".ovr-overlay", 10000);
+          if (!overlay)
+            return errorMsg(
+              "Equipment Type overlay did not appear within the time limit.",
+            );
+
+          const allOptions = overlay.querySelectorAll(
+            ".row-base.row-hoverShade",
+          );
+          const targetOption = Array.from(allOptions).find((opt) =>
+            opt.textContent.includes("Van (DAT)"),
+          );
+
+          if (!targetOption) {
+            return errorMsg(
+              "Could not find 'Van (DAT)' option in the overlay.",
+            );
+          }
+
+          targetOption.click();
+
+          if (!(await waitForElementToDisappear(".ovr-overlay", 5000))) {
+            return errorMsg(
+              "Equipment Type overlay did not disappear after click.",
+            );
+          }
+          sendResponse({ status: "success" });
+        } catch (e) {
+          errorMsg(e.message);
+        }
+      })();
+      return true;
+    } else if (message.action === "fill_freight_charge_fields") {
+      (async () => {
+        const errorMsg = (msg) => {
+          console.error(`fill_freight_charge_fields Error: ${msg}`);
+          sendResponse({ status: "failure", error: msg });
+        };
+        try {
+          const freightChargePanel =
+            document.getElementById("panelFreightCharge");
+          if (!freightChargePanel)
+            return errorMsg("Freight charge panel not found.");
+
+          // Step 1: Select Method for the FIRST time
+          const methodContainer =
+            freightChargePanel.querySelector("#textboxRateType");
+          if (!methodContainer)
+            return errorMsg("Method field container not found.");
+          const methodButton = methodContainer.querySelector("button.btn-base");
+          if (!methodButton) return errorMsg("Method dropdown button not found.");
+          methodButton.click();
+
+          let overlay = await waitForElement(".ovr-overlay", 10000);
+          if (!overlay)
+            return errorMsg("Method overlay (first attempt) did not appear.");
+
+          let flatAmountOption = Array.from(
+            overlay.querySelectorAll(".lbl-base"),
+          ).find((opt) => opt.textContent.trim() === "Flat Amount");
+
+          if (!flatAmountOption)
+            return errorMsg("'Flat Amount' option not found (first attempt).");
+          flatAmountOption.click();
+          await waitForElementToDisappear(".ovr-overlay", 5000);
+
+          // Step 2: Fill Rate
+          const rateContainer = freightChargePanel.querySelector("#textboxRate");
+          if (!rateContainer) return errorMsg("Rate field container not found.");
+          const rateInput = rateContainer.querySelector("input.txt-inputBase");
+          if (!rateInput) return errorMsg("Rate input field not found.");
+          setReactInputValue(rateInput, "1500");
+
+          // Step 3: Select Method for the SECOND time
+          if (!methodButton)
+            return errorMsg("Method dropdown button not found for second attempt.");
+          methodButton.click();
+
+          overlay = await waitForElement(".ovr-overlay", 10000);
+          if (!overlay)
+            return errorMsg("Method overlay (second attempt) did not appear.");
+
+          flatAmountOption = Array.from(
+            overlay.querySelectorAll(".lbl-base"),
+          ).find((opt) => opt.textContent.trim() === "Flat Amount");
+
+          if (!flatAmountOption)
+            return errorMsg("'Flat Amount' option not found (second attempt).");
+          flatAmountOption.click();
+          await waitForElementToDisappear(".ovr-overlay", 5000);
+
           sendResponse({ status: "success" });
         } catch (e) {
           errorMsg(e.message);

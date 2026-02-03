@@ -1,5 +1,159 @@
 console.log("popup.js loaded");
 
+document.addEventListener('DOMContentLoaded', fetchDocuments);
+
+async function fetchDocuments() {
+    const listContainer = document.getElementById('document-list-container');
+    try {
+        statusMessage.textContent = "Fetching document list...";
+        const response = await fetch("http://127.0.0.1:8000/documents");
+        if (!response.ok) {
+            throw new Error(`HTTP error! status: ${response.status}`);
+        }
+        const documents = await response.json();
+        renderDocumentList(documents);
+        statusMessage.textContent = "Select a document or upload a new one.";
+    } catch (error) {
+        console.error("Error fetching documents:", error);
+        if(listContainer) listContainer.innerHTML = `<p style="color: red;">Could not load document list.</p>`;
+        statusMessage.textContent = "Failed to load documents.";
+    }
+}
+
+function renderDocumentList(documents) {
+    const listContainer = document.getElementById('document-list-container');
+    if (!listContainer) return;
+
+    listContainer.innerHTML = ''; // Clear "Loading..." message
+    const header = document.createElement('h4');
+    header.textContent = 'Processed Documents';
+    listContainer.appendChild(header);
+
+    if (!documents || documents.length === 0) {
+        listContainer.innerHTML += '<p>No processed documents found.</p>';
+        return;
+    }
+
+    const docList = document.createElement('div');
+    docList.className = 'document-list';
+    documents.forEach(doc => {
+        const item = document.createElement('div');
+        item.className = 'document-item';
+        // Wrapper for filename and delete button to allow flexbox layout
+        const itemContent = document.createElement('span');
+        itemContent.textContent = doc.filename;
+        itemContent.addEventListener('click', () => handleDocumentClick(doc.job_id));
+        itemContent.style.flexGrow = '1'; // Make filename take available space
+
+        const deleteButton = document.createElement('button');
+        deleteButton.textContent = 'X'; // Or a trash icon
+        deleteButton.className = 'delete-document-btn';
+        deleteButton.addEventListener('click', (e) => {
+            e.stopPropagation(); // Prevent document item click from firing
+            handleDeleteDocument(doc.job_id, doc.filename);
+        });
+
+        item.appendChild(itemContent);
+        item.appendChild(deleteButton);
+        docList.appendChild(item);
+    });
+    listContainer.appendChild(docList);
+}
+
+async function handleDocumentClick(jobId) {
+    try {
+        statusMessage.textContent = `Fetching data for job...`;
+        resultsContainer.innerHTML = "";
+        selectedCustomer = null;
+
+        const response = await fetch(`http://127.0.0.1:8000/data/${jobId}`);
+        if (!response.ok) {
+            throw new Error(`HTTP error! status: ${response.status}`);
+        }
+        const data = await response.json();
+        
+        statusMessage.textContent = "Data loaded. Ready to fill.";
+        displayResults(data, jobId); // The existing function to show results
+    } catch (error) {
+        console.error("Error fetching data for job:", error);
+        statusMessage.textContent = `Error fetching data: ${error.message}`;
+    }
+}
+
+async function handleDeleteDocument(jobId, filename) {
+    if (!confirm(`Are you sure you want to delete "${filename}"? This action cannot be undone.`)) {
+        return;
+    }
+
+    try {
+        statusMessage.textContent = `Deleting document "${filename}"...`;
+        const response = await fetch(`http://127.0.0.1:8000/documents/${jobId}`, {
+            method: 'DELETE'
+        });
+
+        if (!response.ok) {
+            throw new Error(`HTTP error! status: ${response.status}`);
+        }
+
+        statusMessage.textContent = `Document "${filename}" deleted.`;
+        fetchDocuments(); // Refresh the list
+        resultsContainer.innerHTML = ''; // Clear current results if any were displayed
+    } catch (error) {
+        console.error("Error deleting document:", error);
+        statusMessage.textContent = `Error deleting "${filename}": ${error.message}`;
+    }
+}
+
+async function handleSaveData(jobId) {
+    statusMessage.textContent = "Saving changes...";
+    try {
+        const ordersToSave = [];
+        const orderGroups = document.querySelectorAll('.order-group'); // details elements
+
+        orderGroups.forEach(orderGroup => {
+            const stopItems = orderGroup.querySelectorAll('.stop-item');
+
+            stopItems.forEach(stopItem => {
+                const orderItem = {};
+                const editableFields = stopItem.querySelectorAll('.editable-field');
+                editableFields.forEach(field => {
+                    const label = field.previousElementSibling; // Assuming label is the previous sibling
+                    if (label) {
+                        const key = label.textContent.trim().toLowerCase().replace(/ /g, '_').replace(/:$/, '');
+                        orderItem[key] = field.value;
+                    }
+                });
+                const requiredFields = ["load", "store_number", "po_number", "account", "pickup_address", "destination"];
+                const missing = requiredFields.filter(f => !(f in orderItem));
+                if (missing.length > 0) {
+                    throw new Error(`Missing required fields for an order item: ${missing.join(', ')}`);
+                }
+                ordersToSave.push(orderItem);
+            });
+        });
+
+        const response = await fetch(`http://127.0.0.1:8000/data/${jobId}`, {
+            method: 'PUT',
+            headers: {
+                'Content-Type': 'application/json'
+            },
+            body: JSON.stringify({ orders: ordersToSave })
+        });
+
+        if (!response.ok) {
+            throw new Error(`HTTP error! status: ${response.status}`);
+        }
+
+        statusMessage.textContent = "Changes saved successfully!";
+        resultsContainer.innerHTML = '';
+        fetchDocuments();
+
+    } catch (error) {
+        console.error("Error saving data:", error);
+        statusMessage.textContent = `Error saving changes: ${error.message}`;
+    }
+}
+
 const pdfUpload = document.getElementById("pdf-upload");
 const processBtn = document.getElementById("process-btn");
 const statusMessage = document.getElementById("status-message");
@@ -282,7 +436,28 @@ async function triggerFieldFilling(loadStops) {
     await sendMessage({ action: "fill_location_fields", fullAddresses });
 
     statusMessage.textContent = "Filling schedule fields...";
-    await sendMessage({ action: "fill_schedule_fields", arriveEarly: "01/23/2026 0700", arriveLate: "01/23/2026 1400", stopCount: loadStops.length });
+    // Read values from the new date and time inputs
+    const earlyDateValue = document.getElementById('stopWindowEarlyDate').value; // YYYY-MM-DD
+    const earlyTimeValue = document.getElementById('stopWindowEarlyTime').value; // HH:MM
+    const lateDateValue = document.getElementById('stopWindowLateDate').value;   // YYYY-MM-DD
+    const lateTimeValue = document.getElementById('stopWindowLateTime').value;   // HH:MM
+
+    // Reformat YYYY-MM-DD to MM/DD/YYYY
+    const formatDate = (dateStr) => {
+        const [year, month, day] = dateStr.split('-');
+        return `${month}/${day}/${year}`;
+    };
+
+    // Combine and format for the content script
+    const arriveEarly = `${formatDate(earlyDateValue)} ${earlyTimeValue.replace(':', '')}`;
+    const arriveLate = `${formatDate(lateDateValue)} ${lateTimeValue.replace(':', '')}`;
+
+    await sendMessage({
+        action: "fill_schedule_fields",
+        arriveEarly: arriveEarly,
+        arriveLate: arriveLate,
+        stopCount: loadStops.length
+    });
 
     statusMessage.textContent = "Filling detail fields...";
     const detailFieldsData = results.map(r => ({
@@ -296,6 +471,15 @@ async function triggerFieldFilling(loadStops) {
 
     statusMessage.textContent = "Filling reference numbers...";
     await sendMessage({ action: 'fill_reference_fields', stops: loadStops });
+
+    statusMessage.textContent = "Filling commodity field...";
+    await sendMessage({ action: "fill_commodity_field" });
+
+    statusMessage.textContent = "Filling equipment type...";
+    await sendMessage({ action: "fill_equipment_type_field" });
+
+    statusMessage.textContent = "Filling freight charges...";
+    await sendMessage({ action: "fill_freight_charge_fields" });
 
     statusMessage.textContent = "Automation complete!";
     console.log("All fields filled successfully.");
@@ -315,7 +499,8 @@ function pollForResult(jobId) {
       if (data.status === "completed") {
         clearInterval(interval);
         statusMessage.textContent = "Processing complete!";
-        displayResults(data.data);
+        displayResults(data.data, jobId); // Pass jobId here
+        fetchDocuments(); // Refresh the list of processed documents
       }
     } catch (error) {
       clearInterval(interval);
@@ -325,7 +510,15 @@ function pollForResult(jobId) {
   }, 5000);
 }
 
-function displayResults(data) {
+function getTodayFormattedDate() {
+    const today = new Date();
+    const mm = String(today.getMonth() + 1).padStart(2, '0'); // January is 0!
+    const dd = String(today.getDate()).padStart(2, '0');
+    const yyyy = today.getFullYear();
+    return `${mm}/${dd}/${yyyy}`;
+}
+
+function displayResults(data, currentJobId) {
   resultsContainer.innerHTML = "";
   selectedCustomer = null;
 
@@ -345,6 +538,43 @@ function displayResults(data) {
   customerSearchContainer.appendChild(customerResultsDropdown);
   resultsContainer.appendChild(customerSearchContainer);
   customerSearchInput.addEventListener('input', handleCustomerSearch);
+
+  // --- Start Stop Window UI ---
+  const stopWindowSection = document.createElement('div');
+  stopWindowSection.className = 'stop-window-section';
+
+  const stopWindowHeader = document.createElement('h4');
+  stopWindowHeader.textContent = 'Stop Window';
+  stopWindowSection.appendChild(stopWindowHeader);
+
+  const stopWindowContainer = document.createElement('div');
+  stopWindowContainer.className = 'stop-window-container';
+
+  const todayForDateInput = new Date().toISOString().split('T')[0]; // YYYY-MM-DD format
+
+  const earlyDiv = document.createElement('div');
+  earlyDiv.className = 'stop-window-field';
+  earlyDiv.innerHTML = `
+      <label for="stopWindowEarlyDate">Arrive Early:</label>
+      <input type="date" id="stopWindowEarlyDate" value="${todayForDateInput}" class="editable-field">
+      <input type="time" id="stopWindowEarlyTime" value="07:00" class="editable-field">
+  `;
+  stopWindowContainer.appendChild(earlyDiv);
+
+  const lateDiv = document.createElement('div');
+  lateDiv.className = 'stop-window-field';
+  lateDiv.innerHTML = `
+      <label for="stopWindowLateDate">Arrive Late:</label>
+      <input type="date" id="stopWindowLateDate" value="${todayForDateInput}" class="editable-field">
+      <input type="time" id="stopWindowLateTime" value="14:00" class="editable-field">
+  `;
+  stopWindowContainer.appendChild(lateDiv);
+
+  stopWindowSection.appendChild(stopWindowContainer);
+  resultsContainer.appendChild(stopWindowSection);
+  // --- End Stop Window UI ---
+
+
 
   const { orders } = data;
   if (!orders || orders.length === 0) {

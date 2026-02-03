@@ -351,3 +351,162 @@ input:checked + .slider:before {
   background-color: #0069d9;
 }
 
+/* Stop Window Styles */
+.stop-window-section {
+  width: 100%;
+  padding: 10px;
+  margin-bottom: 15px;
+  border: 1px solid #e0e0e0;
+  border-radius: 8px;
+  background-color: #fff;
+}
+
+.stop-window-section h4 {
+  margin-top: 0;
+  margin-bottom: 10px;
+  font-size: 15px;
+  color: #333;
+  border-bottom: 1px solid #eee;
+  padding-bottom: 8px;
+}
+
+.stop-window-container {
+  display: flex;
+  justify-content: space-around; /* Distribute space */
+  gap: 15px; /* Space between the two fields */
+}
+
+.stop-window-field {
+  display: flex;
+  flex-direction: column; /* Stack label on top of inputs */
+  gap: 5px; /* Space between label and inputs */
+}
+
+.stop-window-field label {
+  font-weight: 600;
+  font-size: 13px;
+  color: #555;
+}
+
+.stop-window-field input {
+  padding: 7px 8px;
+}
+
+/* Document List Item Styles for Delete Button */
+.document-item {
+  display: flex; /* Make it a flex container */
+  justify-content: space-between; /* Space out content and button */
+  align-items: center;
+  padding: 10px 8px;
+  cursor: default; /* Change cursor to default for the whole item */
+  border-bottom: 1px solid #f0f0f0;
+  font-size: 14px;
+  color: #0056b3; /* Keep original link color */
+}
+
+/* Override default color for filename, make it look like clickable text */
+.document-item span {
+  flex-grow: 1; /* Allow filename to take up space */
+  padding-right: 10px; /* Space before button */
+  color: #333; /* Default text color */
+  cursor: pointer; /* Make the span itself clickable */
+}
+
+.document-item span:hover {
+  color: #0056b3; /* Match hover color */
+  text-decoration: underline;
+}
+
+.delete-document-btn {
+  background-color: #dc3545; /* Red color */
+  color: white;
+  border: none;
+  border-radius: 4px;
+  padding: 4px 8px;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background-color 0.2s ease-in-out;
+}
+
+.delete-document-btn:hover {
+  background-color: #c82333;
+}
+
+/* Save/Cancel Buttons Styles */
+.save-actions-container {
+  display: flex;
+  justify-content: flex-end;
+  gap: 10px;
+  margin-top: 20px;
+  padding-top: 15px;
+  border-top: 1px solid #eee;
+}
+
+.save-actions-container button {
+  padding: 8px 15px;
+  border: none;
+  border-radius: 5px;
+  cursor: pointer;
+  font-size: 14px;
+  transition: background-color 0.2s ease-in-out;
+}
+
+.save-btn {
+  background-color: #28a745; /* Green */
+  color: white;
+}
+
+.save-btn:hover {
+  background-color: #218838;
+}
+
+.cancel-btn {
+  background-color: #6c757d; /* Gray */
+  color: white;
+}
+
+.cancel-btn:hover {
+  background-color: #5a6268;
+}
+
+/* Document List Styles */
+#document-list-container {
+  width: 100%;
+  margin-bottom: 20px;
+  padding: 10px;
+  border: 1px solid #e0e0e0;
+  border-radius: 8px;
+  background-color: #fff;
+}
+
+#document-list-container h4 {
+  margin-top: 0;
+  margin-bottom: 10px;
+  font-size: 15px;
+  color: #333;
+  border-bottom: 1px solid #eee;
+  padding-bottom: 8px;
+}
+
+.document-list {
+  max-height: 180px; /* Limit height and make scrollable */
+  overflow-y: auto;
+}
+
+.document-item {
+  padding: 10px 8px;
+  cursor: pointer;
+  border-bottom: 1px solid #f0f0f0;
+  font-size: 14px;
+  color: #0056b3;
+}
+
+.document-item:last-child {
+  border-bottom: none;
+}
+
+.document-item:hover {
+  background-color: #f6f6f6;
+  font-weight: 500;
+}
+
