@@ -155,6 +155,7 @@ async function handleSaveData(jobId) {
 }
 
 const pdfUpload = document.getElementById("pdf-upload");
+const numPagesInput = document.getElementById("num-pages"); // Get the num-pages input
 const processBtn = document.getElementById("process-btn");
 const statusMessage = document.getElementById("status-message");
 const resultsContainer = document.getElementById("results-container");
@@ -326,8 +327,14 @@ processBtn.addEventListener("click", async () => {
   const formData = new FormData();
   formData.append("file", file);
 
+  let processUrl = "http://127.0.0.1:8000/process";
+  const numPages = parseInt(numPagesInput.value, 10);
+  if (!isNaN(numPages) && numPages > 0) {
+      processUrl += `?num_pages=${numPages}`;
+  }
+
   try {
-    const response = await fetch("http://127.0.0.1:8000/process", {
+    const response = await fetch(processUrl, {
       method: "POST",
       body: formData,
     });
@@ -470,7 +477,14 @@ async function triggerFieldFilling(loadStops) {
     await sendMessage({ action: "fill_detail_fields", detailFieldsData });
 
     statusMessage.textContent = "Filling reference numbers...";
-    await sendMessage({ action: 'fill_reference_fields', stops: loadStops });
+    // Prepare stops for fill_reference_fields, concatenating po_numbers if multiple
+    const stopsForReferenceFilling = loadStops.map(stop => {
+        const poNumberToSend = Array.isArray(stop.po_numbers)
+            ? stop.po_numbers.join('/')
+            : stop.po_number; // Fallback if it's not an array for some reason
+        return { ...stop, po_number: poNumberToSend };
+    });
+    await sendMessage({ action: 'fill_reference_fields', stops: stopsForReferenceFilling });
 
     statusMessage.textContent = "Filling commodity field...";
     await sendMessage({ action: "fill_commodity_field" });
@@ -582,13 +596,38 @@ function displayResults(data, currentJobId) {
     return;
   }
 
+  // Helper function to group stops by store_number and consolidate po_numbers
+  function groupStopsByStoreNumber(stops) {
+    const grouped = {};
+    stops.forEach(stop => {
+      const key = stop.store_number; // Use store_number as the key
+      if (!grouped[key]) {
+        grouped[key] = {
+          ...stop,
+          po_numbers: [], // Initialize po_numbers as an array
+          is_consolidated: false // Flag to indicate if this stop is a consolidation
+        };
+        // Remove individual po_number if it exists, as we will use po_numbers array
+        delete grouped[key].po_number;
+      }
+      grouped[key].po_numbers.push(stop.po_number);
+      if (grouped[key].po_numbers.length > 1) {
+          grouped[key].is_consolidated = true;
+      }
+    });
+    return Object.values(grouped);
+  }
+
+
   const ordersByLoad = orders.reduce((acc, order) => {
     (acc[order.load] = acc[order.load] || []).push(order);
     return acc;
   }, {});
 
   for (const loadNumber in ordersByLoad) {
-    const loadStops = ordersByLoad[loadNumber];
+    const rawLoadStops = ordersByLoad[loadNumber];
+    const consolidatedLoadStops = groupStopsByStoreNumber(rawLoadStops);
+
     const detailsElement = document.createElement("details");
     detailsElement.classList.add("order-group");
     const summaryElement = document.createElement("summary");
@@ -598,7 +637,7 @@ function displayResults(data, currentJobId) {
     summaryContent.style.alignItems = "center";
     summaryContent.style.width = "100%";
     const summaryText = document.createElement("span");
-    summaryText.textContent = `Order: ${loadNumber} (${loadStops.length} stops)`;
+    summaryText.textContent = `Order: ${loadNumber} (${consolidatedLoadStops.length} stops)`; // Use consolidated count
     summaryContent.appendChild(summaryText);
 
     const fillDataBtn = document.createElement("button");
@@ -608,7 +647,7 @@ function displayResults(data, currentJobId) {
     fillDataBtn.addEventListener("click", (e) => {
       e.preventDefault();
       e.stopPropagation();
-      triggerFieldFilling(loadStops);
+      triggerFieldFilling(consolidatedLoadStops); // Pass consolidated stops
     });
     summaryContent.appendChild(fillDataBtn);
     summaryElement.appendChild(summaryContent);
@@ -616,18 +655,50 @@ function displayResults(data, currentJobId) {
 
     const orderDetailsDiv = document.createElement("div");
     orderDetailsDiv.classList.add("order-details");
-    loadStops.forEach((stop, index) => {
+    consolidatedLoadStops.forEach((stop, index) => { // Iterate consolidated stops
       const stopDiv = document.createElement("div");
       stopDiv.classList.add("stop-item");
+      
+      // Iterate over stop properties for display, handling po_numbers specially
       for (const key in stop) {
+        // Skip is_consolidated flag from display
+        if (key === 'is_consolidated') continue;
+
         const label = document.createElement("label");
         label.textContent = `${key.replace(/_/g, " ")}:`;
-        const input = document.createElement("input");
-        input.type = "text";
-        input.value = stop[key];
-        input.classList.add("editable-field");
-        stopDiv.appendChild(label);
-        stopDiv.appendChild(input);
+        
+        // Special handling for po_numbers
+        if (key === 'po_numbers') {
+            const poListContainer = document.createElement('div');
+            if (stop.po_numbers.length > 1) {
+                const ul = document.createElement('ul');
+                stop.po_numbers.forEach(po => {
+                    const li = document.createElement('li');
+                    li.textContent = po;
+                    ul.appendChild(li);
+                });
+                poListContainer.appendChild(ul);
+            } else {
+                // If only one PO, display it as a single input for editing
+                const input = document.createElement("input");
+                input.type = "text";
+                input.value = stop.po_numbers[0];
+                input.classList.add("editable-field");
+                input.dataset.key = key; // Store original key for handleSaveData
+                poListContainer.appendChild(input);
+            }
+            stopDiv.appendChild(label);
+            stopDiv.appendChild(poListContainer);
+        } else {
+            // All other fields as editable text inputs
+            const input = document.createElement("input");
+            input.type = "text";
+            input.value = stop[key];
+            input.classList.add("editable-field");
+            input.dataset.key = key; // Store original key for handleSaveData
+            stopDiv.appendChild(label);
+            stopDiv.appendChild(input);
+        }
       }
       orderDetailsDiv.appendChild(stopDiv);
     });
@@ -635,3 +706,4 @@ function displayResults(data, currentJobId) {
     resultsContainer.appendChild(detailsElement);
   }
 }
+
