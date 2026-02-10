@@ -171,34 +171,41 @@ if (typeof window.myContentScriptInjected === "undefined") {
           if (!locInput) return errorMsg("Pickup location input not found.");
 
           setReactInputValue(locInput, message.pickupAddress);
-          
+
           const overlay = await waitForElement(".ovr-overlay", 10000);
           if (!overlay)
             return errorMsg(
               "Pickup location overlay or its content did not appear.",
             );
-          
-          const allOptions = overlay.querySelectorAll(".row-base.row-hoverShade");
+
+          const allOptions = overlay.querySelectorAll(
+            ".row-base.row-hoverShade",
+          );
           if (allOptions.length === 0) {
             return errorMsg("No location options found in the overlay.");
           }
 
           // Find the correct option by matching the address number and street name
-          const addressParts = message.pickupAddress.split(' ');
-          const numberPart = addressParts.length > 0 ? addressParts[0] : '';
-          const streetPart = addressParts.length > 1 ? addressParts[1] : '';
+          const addressParts = message.pickupAddress.split(" ");
+          const numberPart = addressParts.length > 0 ? addressParts[0] : "";
+          const streetPart = addressParts.length > 1 ? addressParts[1] : "";
 
-          const targetOption = Array.from(allOptions).find(opt => {
+          const targetOption = Array.from(allOptions).find((opt) => {
             const addressElement = opt.querySelector("#labelAddress1");
             if (!addressElement) return false;
             const elementAddress = addressElement.textContent;
-            return elementAddress.includes(numberPart) && elementAddress.includes(streetPart);
+            return (
+              elementAddress.includes(numberPart) &&
+              elementAddress.includes(streetPart)
+            );
           });
 
           if (!targetOption) {
-            return errorMsg(`Could not find location matching '${message.pickupAddress}'`);
+            return errorMsg(
+              `Could not find location matching '${message.pickupAddress}'`,
+            );
           }
-          
+
           targetOption.click();
 
           document.body.dispatchEvent(
@@ -329,34 +336,46 @@ if (typeof window.myContentScriptInjected === "undefined") {
       return true;
     } else if (message.action === "fill_schedule_fields") {
       (async () => {
-        const { arriveEarly, arriveLate, stopCount } = message;
-        const earlyFields = document.querySelectorAll(
-          '[id="textboxSchedArriveEarly"]',
-        );
-        const lateFields = document.querySelectorAll(
-          '[id="textboxSchedArriveLate"]',
-        );
-        if (
-          earlyFields.length < stopCount + 1 ||
-          lateFields.length < stopCount + 1
-        ) {
-          sendResponse({
-            status: "failure",
-            error: "Not enough schedule fields found.",
-          });
-          return;
-        }
-        for (let i = 0; i < stopCount; i++) {
-          const earlyInput = earlyFields[i + 1].querySelector(
-            "input.txt-inputBase",
+        const errorMsg = (msg) => {
+          console.error(`fill_schedule_fields Error: ${msg}`);
+          sendResponse({ status: "failure", error: msg });
+        };
+        try {
+          const { schedules } = message; // Expect an array of schedule objects
+
+          const earlyFields = document.querySelectorAll(
+            '[id="textboxSchedArriveEarly"]',
           );
-          const lateInput = lateFields[i + 1].querySelector(
-            "input.txt-inputBase",
+          const lateFields = document.querySelectorAll(
+            '[id="textboxSchedArriveLate"]',
           );
-          if (earlyInput) setReactInputValue(earlyInput, arriveEarly);
-          if (lateInput) setReactInputValue(lateInput, arriveLate);
+
+          if (
+            earlyFields.length < schedules.length + 1 ||
+            lateFields.length < schedules.length + 1
+          ) {
+            console.log("Early fields length: ", earlyFields.length);
+            console.log("Late fields length: ", lateFields.length);
+            console.log("Schedule Length: ", schedules.length);
+            return errorMsg("Not enough schedule fields found for all stops.");
+          }
+
+          for (let i = 0; i < schedules.length; i++) {
+            const schedule = schedules[i];
+            const earlyInput = earlyFields[i + 1].querySelector(
+              "input.txt-inputBase",
+            );
+            const lateInput = lateFields[i + 1].querySelector(
+              "input.txt-inputBase",
+            );
+            if (earlyInput)
+              setReactInputValue(earlyInput, schedule.arriveEarly);
+            if (lateInput) setReactInputValue(lateInput, schedule.arriveLate);
+          }
+          sendResponse({ status: "success" });
+        } catch (e) {
+          errorMsg(e.message);
         }
-        sendResponse({ status: "success" });
       })();
       return true;
     } else if (message.action === "fill_detail_fields") {
@@ -556,7 +575,7 @@ if (typeof window.myContentScriptInjected === "undefined") {
           const inputField = parentElement.querySelector("input.txt-inputBase");
           if (!inputField) return errorMsg("Commodity input field not found.");
 
-          setReactInputValue(inputField, "fak");
+          setReactInputValue(inputField, message.commodityId);
 
           const commodityItem = await waitForElement(
             ".ovr-overlay .row-base.row-hoverShade",
@@ -594,7 +613,7 @@ if (typeof window.myContentScriptInjected === "undefined") {
           const weightInput = weightParent.querySelector("input.txt-inputBase");
           if (!weightInput) return errorMsg("Weight input field not found.");
 
-          setReactInputValue(weightInput, "25000");
+          setReactInputValue(weightInput, message.commodityWeight);
 
           sendResponse({ status: "success" });
         } catch (e) {
@@ -618,7 +637,7 @@ if (typeof window.myContentScriptInjected === "undefined") {
           if (!inputField)
             return errorMsg("Equipment Type input field not found.");
 
-          setReactInputValue(inputField, "V");
+          setReactInputValue(inputField, message.equipmentTypeId);
 
           const overlay = await waitForElement(".ovr-overlay", 10000);
           if (!overlay)
@@ -670,7 +689,8 @@ if (typeof window.myContentScriptInjected === "undefined") {
           if (!methodContainer)
             return errorMsg("Method field container not found.");
           const methodButton = methodContainer.querySelector("button.btn-base");
-          if (!methodButton) return errorMsg("Method dropdown button not found.");
+          if (!methodButton)
+            return errorMsg("Method dropdown button not found.");
           methodButton.click();
 
           let overlay = await waitForElement(".ovr-overlay", 10000);
@@ -687,15 +707,19 @@ if (typeof window.myContentScriptInjected === "undefined") {
           await waitForElementToDisappear(".ovr-overlay", 5000);
 
           // Step 2: Fill Rate
-          const rateContainer = freightChargePanel.querySelector("#textboxRate");
-          if (!rateContainer) return errorMsg("Rate field container not found.");
+          const rateContainer =
+            freightChargePanel.querySelector("#textboxRate");
+          if (!rateContainer)
+            return errorMsg("Rate field container not found.");
           const rateInput = rateContainer.querySelector("input.txt-inputBase");
           if (!rateInput) return errorMsg("Rate input field not found.");
           setReactInputValue(rateInput, "1500");
 
           // Step 3: Select Method for the SECOND time
           if (!methodButton)
-            return errorMsg("Method dropdown button not found for second attempt.");
+            return errorMsg(
+              "Method dropdown button not found for second attempt.",
+            );
           methodButton.click();
 
           overlay = await waitForElement(".ovr-overlay", 10000);

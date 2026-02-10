@@ -118,6 +118,67 @@ h1 {
   z-index: 1000;
 }
 
+/* --- Commodity Search Styles --- */
+.commodity-search-container,
+.commodity-weight-container,
+.equipment-type-search-container {
+  width: 100%;
+  margin-bottom: 15px;
+  position: relative;
+}
+
+.commodity-search-container label,
+.commodity-weight-container label,
+.equipment-type-search-container label {
+  display: block;
+  margin-bottom: 5px;
+  font-weight: 600;
+  color: #333;
+}
+
+.commodity-input-group {
+  display: flex;
+  gap: 15px; /* Space between commodity search and weight */
+  margin-bottom: 15px;
+  width: 100%;
+}
+
+.commodity-input-group .commodity-search-container {
+  flex: 3; /* Commodity search takes more space */
+  margin-bottom: 0; /* Remove individual margin as gap handles it */
+}
+
+.commodity-input-group .commodity-weight-container {
+  flex: 1; /* Weight takes less space */
+  margin-bottom: 0; /* Remove individual margin */
+}
+
+#commodity-search,
+#commodity-weight,
+#equipment-type-search {
+  width: 100%;
+  padding: 8px 12px;
+  border: 1px solid #ccc;
+  border-radius: 4px;
+  font-size: 14px;
+}
+
+#commodity-results-dropdown,
+#equipment-type-results-dropdown {
+  display: none;
+  position: absolute;
+  top: 100%;
+  left: 0;
+  right: 0;
+  background-color: white;
+  border: 1px solid #ccc;
+  border-top: none;
+  border-radius: 0 0 4px 4px;
+  max-height: 200px;
+  overflow-y: auto;
+  z-index: 1000;
+}
+
 .result-item {
   padding: 10px 12px;
   cursor: pointer;
@@ -132,7 +193,9 @@ h1 {
   background-color: #f0f0f0;
 }
 
-.result-item .customer-name {
+.result-item .customer-name,
+.result-item .commodity-descr,
+.result-item .equipment-type-descr { /* Added for new fields */
   font-weight: bold;
   color: #333;
 }
@@ -373,6 +436,21 @@ input:checked + .slider:before {
   background-color: #0069d9;
 }
 
+.apply-all-btn {
+  background-color: #007bff; /* Blue color */
+  color: white;
+  border: none;
+  border-radius: 5px;
+  padding: 5px 10px;
+  font-size: 12px;
+  cursor: pointer;
+  transition: background-color 0.2s ease-in-out;
+}
+
+.apply-all-btn:hover {
+  background-color: #0069d9;
+}
+
 /* Stop Window Styles */
 .stop-window-section {
   width: 100%;
@@ -412,6 +490,41 @@ input:checked + .slider:before {
 
 .stop-window-field input {
   padding: 7px 8px;
+}
+
+/* Styles for individual stop schedule details */
+.stop-schedule-details {
+  border-top: 1px dashed #eee;
+  padding-top: 10px;
+  margin-top: 10px;
+}
+
+.stop-schedule-details summary {
+  font-weight: 600;
+  cursor: pointer;
+  font-size: 13px;
+  color: #555;
+  margin-bottom: 5px;
+}
+
+.stop-schedule-details summary:hover {
+  color: #007bff;
+}
+
+.stop-schedule-details .stop-window-container {
+  /* Reuse styles from global stop-window-container but potentially adjust */
+  justify-content: flex-start; /* Align fields to start */
+  gap: 10px;
+}
+
+.stop-schedule-details .stop-window-field {
+  /* Reuse styles from global stop-window-field */
+  margin-right: 15px; /* Add some space between individual fields */
+}
+
+.stop-schedule-details .stop-window-field input {
+  /* Reuse styles from global stop-window-field input */
+  max-width: 120px; /* Constrain width for date/time inputs */
 }
 
 /* Document List Item Styles for Delete Button */
